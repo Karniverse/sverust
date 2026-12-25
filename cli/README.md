@@ -23,7 +23,7 @@ cargo sverust dev
 | --- | --- |
 | `cargo sverust new [name]` | Scaffold a new Sverust application |
 | `cargo sverust dev [options]` | Bundle, run debug server, and auto-restart on edits (`--no-watch`, `--port`/`-p`, `--host`, `--addr`) |
-| `cargo sverust build` | Bundle, generate static HTML, and compile release binary |
+| `cargo sverust build [--target TRIPLE]` | Bundle, generate static HTML on host, and compile release binary (auto-uses bundled `rust-lld` for `*-musl`) |
 | `cargo sverust check` | Validate config/routes and run local `svelte-check` / `tsc` |
 | `cargo sverust bundle [--release]` | Generate `dist/` bundles and Rust modules without `cargo build` |
 | `cargo sverust doctor` | Validate toolchain, `.sverust.config`, dependencies, and routes |

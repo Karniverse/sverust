@@ -413,7 +413,60 @@ fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
     }
 }
 
-fn cmd_build(root: &Path) -> Result<(), String> {
+fn parse_build_target(args: &[String]) -> Result<Option<String>, String> {
+    let mut target = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--target" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--target`".to_string())?;
+            if val.is_empty() {
+                return Err("`--target` cannot be empty".into());
+            }
+            target = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--target=") {
+            if val.is_empty() {
+                return Err("`--target` cannot be empty".into());
+            }
+            target = Some(val.to_string());
+            i += 1;
+        } else {
+            return Err(format!(
+                "unknown flag `{arg}` for `cargo sverust build` (supported: --target <TRIPLE>)"
+            ));
+        }
+    }
+    Ok(target)
+}
+
+fn find_bundled_rust_lld() -> Option<PathBuf> {
+    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
+    if !sysroot_out.status.success() {
+        return None;
+    }
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot_out.stdout).trim());
+    let host_out = Command::new("rustc").args(["-vV"]).output().ok()?;
+    if !host_out.status.success() {
+        return None;
+    }
+    let host_triple = String::from_utf8_lossy(&host_out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::trim))?
+        .to_string();
+    let exe = if cfg!(windows) { "rust-lld.exe" } else { "rust-lld" };
+    let candidate = sysroot
+        .join("lib")
+        .join("rustlib")
+        .join(host_triple)
+        .join("bin")
+        .join(exe);
+    candidate.is_file().then_some(candidate)
+}
+
+fn cmd_build(root: &Path, target: Option<&str>) -> Result<(), String> {
     let cfg = config::Config::load(root)?;
     let manifest = discovery::discover(root)?;
     let bin_name = read_bin_name(root)?;
@@ -421,6 +474,63 @@ fn cmd_build(root: &Path) -> Result<(), String> {
     bundler::write_empty_static_html_rs(root)?;
     let build_id = bundler::build_bundles(root, &manifest, &cfg, true)?;
     println!("[sverust] release bundle ready (build_id={build_id})");
+
+    if let Some(target_triple) = target {
+        if cfg.static_html {
+            // Host Phase 1 + Phase 2 so cross-compiled targets embed pre-rendered static HTML.
+            let status = Command::new("cargo")
+                .args(["build", "--release"])
+                .current_dir(root)
+                .status()
+                .map_err(|e| format!("host phase 1 cargo build failed: {e}"))?;
+            if !status.success() {
+                return Err(format!("host phase 1 `cargo build --release` exited with {status}"));
+            }
+            let host_bin = find_built_binary(root, &bin_name, "release")?;
+            let status = Command::new(&host_bin)
+                .arg("--sverust-build-html")
+                .current_dir(root)
+                .status()
+                .map_err(|e| format!("static HTML generation failed: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "`{} --sverust-build-html` exited with {status}",
+                    host_bin.display()
+                ));
+            }
+        }
+
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "--release", "--target", target_triple])
+            .current_dir(root);
+
+        // Automatically use bundled rust-lld for *-musl when user has no linker env override.
+        if target_triple.ends_with("-musl") {
+            let env_key = format!(
+                "CARGO_TARGET_{}_LINKER",
+                target_triple.to_ascii_uppercase().replace('-', "_")
+            );
+            if std::env::var_os(&env_key).is_none()
+                && let Some(lld) = find_bundled_rust_lld()
+            {
+                println!("[sverust] Using bundled rust-lld for `{target_triple}`");
+                cmd.env(env_key, lld);
+            }
+        }
+
+        let status = cmd
+            .status()
+            .map_err(|e| format!("cross-compile cargo build failed: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "`cargo build --release --target {target_triple}` exited with {status}"
+            ));
+        }
+        println!(
+            "[sverust] Cross-compile build complete for `{bin_name}` ({target_triple}, build_id={build_id})."
+        );
+        return Ok(());
+    }
 
     // Phase 1: compile release binary with stub static-html.rs
     let status = Command::new("cargo")
@@ -490,7 +600,7 @@ fn main() -> ExitCode {
             template::scaffold(name)
         }
         Some("dev") => parse_dev_args(&args[1..]).and_then(|opts| cmd_dev(&root, &opts)),
-        Some("build") => cmd_build(&root),
+        Some("build") => parse_build_target(&args[1..]).and_then(|t| cmd_build(&root, t.as_deref())),
         Some("check") => cmd_check(&root),
         Some("doctor") => cmd_doctor(&root),
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
@@ -502,7 +612,8 @@ fn main() -> ExitCode {
             println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
             println!("                     Options: --no-watch, --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
             println!("                              --workers <N>, --idle-timeout <SECS>");
-            println!("  build              Bundle, generate static HTML, and compile release binary");
+            println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
+            println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, config, dependencies, and routes");
@@ -548,5 +659,21 @@ mod tests {
         assert!(parse_dev_args(&args(&["--workers", "0"])).is_err());
         assert!(parse_dev_args(&args(&["--idle-timeout", "abc"])).is_err());
         assert!(parse_dev_args(&args(&["--wat"])).is_err());
+    }
+
+    #[test]
+    fn parses_build_target_flag() {
+        use super::parse_build_target;
+        assert_eq!(parse_build_target(&args(&[])).unwrap(), None);
+        assert_eq!(
+            parse_build_target(&args(&["--target", "aarch64-unknown-linux-musl"])).unwrap(),
+            Some("aarch64-unknown-linux-musl".to_string())
+        );
+        assert_eq!(
+            parse_build_target(&args(&["--target=x86_64-unknown-linux-musl"])).unwrap(),
+            Some("x86_64-unknown-linux-musl".to_string())
+        );
+        assert!(parse_build_target(&args(&["--target"])).is_err());
+        assert!(parse_build_target(&args(&["--bogus"])).is_err());
     }
 }
