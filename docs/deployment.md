@@ -1,0 +1,98 @@
+# Deployment & Cross-Compilation
+
+## Single-Binary Release Build
+
+```sh
+SVERUST_PUBLIC_URL=https://example.com cargo sverust build
+```
+
+Deploy `target/release/<app-name>` by itself — **no `node_modules/`, no `dist/`, no Node.js, and no Bun are needed on the server**.
+
+## Static Linux Cross-Compilation (`x86_64` & `aarch64`)
+
+Install the targets once:
+
+```sh
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+```
+
+Cross-compile in one command (runs static HTML generation on the host first and automatically uses bundled `rust-lld` for `*-musl` targets when no `CARGO_TARGET_*_LINKER` is set):
+
+```sh
+cargo sverust build --target x86_64-unknown-linux-musl
+cargo sverust build --target aarch64-unknown-linux-musl
+```
+
+Outputs:
+- `target/x86_64-unknown-linux-musl/release/<app-name>`
+- `target/aarch64-unknown-linux-musl/release/<app-name>`
+
+### Verified Release Sizes (`examples/starter`)
+
+| Target | Size (thin LTO + stripped) |
+| --- | :---: |
+| `x86_64-pc-windows-msvc` | `11.03 MB` |
+| `x86_64-unknown-linux-musl` | `9.74 MB` |
+| `aarch64-unknown-linux-musl` (Orange Pi Zero 2W) | `8.18 MB` |
+
+Optional size-focused release profile in `Cargo.toml`:
+
+```toml
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+```
+
+### Windows Global Linker Tip (Optional)
+
+If you want plain `cargo build --release --target ...-musl` (outside `cargo sverust build`) to work in every pure-Rust repo on Windows without env vars, configure `rust-lld.exe` once in `%USERPROFILE%\.cargo\config.toml`:
+
+```toml
+[target.x86_64-unknown-linux-musl]
+linker = "C:\\Users\\<YOU>\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\lib\\rustlib\\x86_64-pc-windows-msvc\\bin\\rust-lld.exe"
+
+[target.aarch64-unknown-linux-musl]
+linker = "C:\\Users\\<YOU>\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\lib\\rustlib\\x86_64-pc-windows-msvc\\bin\\rust-lld.exe"
+```
+
+## Runtime Launch Flags & Environment Variables
+
+Precedence: **CLI flags > env vars > `.sverust.config` / defaults**
+
+| Flag | Env Var | Default | Purpose |
+| --- | --- | --- | --- |
+| `--addr <HOST:PORT>` | `SVERUST_ADDR` | `127.0.0.1:3000` | Full bind address |
+| `--host <HOST>` | — | `127.0.0.1` | Bind host (`0.0.0.0` / `[::]` allowed without `SVERUST_PUBLIC_URL`; prints notice and uses loopback canonical URL) |
+| `--port <PORT>`, `-p` | — | `3000` | Bind port (`0..=65535`) |
+| `--workers <N>` | `SVERUST_WORKERS` | `1` | Persistent Boa worker threads |
+| `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `60` | Idle retirement timeout (`0` disables) |
+| — | `SVERUST_PUBLIC_URL` | `http://<addr>` | Canonical origin (set identically at build + runtime for static HTML hits) |
+| — | `SVERUST_STATIC_HTML` | enabled | Set `0` to bypass embedded/external static HTML |
+| — | `SVERUST_STATIC_DIR` | none | External prerender manifest directory |
+| — | `SVERUST_RUNTIME_THREADS` | `1..=4` | Built-in Tokio worker thread count |
+
+## `systemd` Service Example (Linux / ARM64)
+
+```ini
+[Unit]
+Description=My Sverust App
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/my-app
+Environment=SVERUST_PUBLIC_URL=https://example.com
+ExecStart=/opt/my-app/my-app --host 127.0.0.1 --port 3000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Put Caddy or Nginx in front for TLS termination, forwarding `http://127.0.0.1:3000`.

@@ -1,9 +1,9 @@
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::process::Command;
 
 use crate::config::Config;
 use crate::discovery::AppManifest;
+use crate::pm;
 
 const BUILD_SCRIPT: &str = include_str!("build.mjs");
 
@@ -482,15 +482,16 @@ pub fn build_bundles(
     let script_path = dist.join("build.mjs");
     std::fs::write(&script_path, BUILD_SCRIPT).map_err(|e| e.to_string())?;
 
-    // 3. Run Node + svelte/compiler + esbuild
-    let status = Command::new("node")
+    // 3. Run Node or Bun + svelte/compiler + esbuild
+    let runtime = pm::select_js_runtime(root)?;
+    let status = pm::runtime_command(runtime)
         .arg(&script_path)
         .arg(if release { "release" } else { "dev" })
         .current_dir(root)
         .status()
-        .map_err(|e| format!("failed to run `node` for Svelte 5 compilation: {e}"))?;
+        .map_err(|e| format!("failed to run `{}` for Svelte 5 compilation: {e}", runtime.name()))?;
     if !status.success() {
-        return Err("Svelte 5 bundle build failed".into());
+        return Err(format!("Svelte 5 bundle build failed (runtime: {})", runtime.name()));
     }
 
     // 4. Compute content hashes for build_id and immutable asset URLs

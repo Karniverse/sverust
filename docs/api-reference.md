@@ -1,0 +1,72 @@
+# API Reference
+
+## Macros
+
+- `sverust::app!()` — Discovers routes from `dist/routes.rs`, embeds `dist/assets.rs`, and attaches `dist/static-html.rs`.
+- `sverust::app!("fr")` — Same, overriding default locale.
+- `sverust::assets!()` — Returns generated `sverust::Assets` for manual `App::new(...)`.
+- `sverust::built_html!(app)` — Attaches generated `dist/static-html.rs` to an explicitly constructed `App`.
+
+## `App`
+
+```rust
+App::new(default_locale: &str, assets: Assets) -> App
+```
+
+### Builder Methods
+- `.default_address(addr)` — Fallback bind address before env/flags.
+- `.supported_locales(iter)` — Allowed `{locale}` tags (default locale is always allowed).
+- `.page(route, handler)` — Register `GET` Axum handler for a compiled page route.
+- `.file_page(route)` — Register loader-free page route (`{ params }`).
+- `.api(route, MethodRouter<Site>)` — Register API route (any HTTP method, supports `{*rest}`).
+- `.redirect(source, destination, RedirectKind)` — Register local redirect preserving query strings.
+- `.layout_metadata(route, Metadata)` — Segment-inherited metadata defaults (`"/"`, `"/blog"`, ...).
+- `.client_cache(Duration)` — Default client router cache TTL (default `Duration::ZERO`).
+- `.schema_version(version)` — Mix props schema version into `build_id`.
+- `.retain_assets(Assets)` — Keep serving prior release content-addressed assets.
+- `.with_boa_workers(count)` — Number of persistent Boa workers (default `1`).
+- `.with_boa_idle_timeout(Duration)` — Idle retirement timeout (default `60s`; `Duration::ZERO` disables).
+- `.with_runtime_threads(count)` — Built-in Tokio runtime threads (default `1..=4`).
+- `.page_concurrency(count)` — Max concurrent dynamic page routes (default: logical cores).
+- `.page_queue(capacity, timeout)` — Bounded wait queue; saturated/expired returns `503`.
+- `.stream_limit(limit)` — Max concurrent SSE revalidation streams (default `256`).
+- `.shutdown_timeout(Duration)` — Bounded graceful drain timeout (default `30s`).
+- `.with_static_html(StaticHtmlBundle)` / `.with_static_dir(path)` / `.static_html_enabled(bool)` / `.static_paths_config(iter)`.
+- `.revalidator() -> Revalidator` — Obtain cloneable SSE invalidation handle.
+- `.static_paths() -> Vec<String>` — Concrete loader-free routes (with locale variants) + explicit `static_paths`.
+
+### Entry Points
+- `.serve()` / `.serve_at(addr)` — Built-in multi-threaded Tokio server with Ctrl+C shutdown (`SSR_STACK_SIZE = 8 MiB`).
+- `.serve_with_shutdown(addr, fut)` — Private Tokio runtime, caller-owned shutdown, no signal handler.
+- `.serve_async_with_shutdown(addr, fut).await` — Run inside an existing Tokio runtime.
+- `.into_router(url)` / `.try_into_router(url)` — Embed inside a custom Axum host.
+- `App::is_static_build()` / `.run_static_build().await` / `.prerender(url, paths, dir).await`.
+
+## `Page` (Axum Extractor)
+
+- `.locale() -> &str` / `.params() -> &BTreeMap<String, String>`
+- `.lang(tag)` — Override `<html lang>` and active locale.
+- `.meta_name(name, content)` / `.meta_property(property, content)` — Escaped `<meta>` tags.
+- `.json_ld(&Value)` — Escaped `<script type="application/ld+json">`.
+- `.session_independent()` — Required for client cache reuse and `static_paths` prerendering.
+- `.server_only()` — Zero-JS output (`204` on soft-nav JSON).
+- `.cache_control(HeaderValue)` / `.client_cache(Duration)`.
+- `.render(props, metadata).await -> Response` / `.not_found().await -> Response`.
+
+## `Metadata`
+
+All fields `Option<String>` (plain text, HTML-escaped; `Some` overrides inherited parent fields):
+`title`, `description`, `canonical`, `robots`, `og_title`, `og_description`, `og_image`.
+Shorthand: `Metadata::title("...")`, `.description("...")`, `.canonical("...")`, `.robots("...")`, `.og_image("...")`.
+
+## `Revalidator`
+
+- `.revalidate_path(path) -> Result<(), InvalidRevalidationPath>`
+- `.revalidate_all()`
+- `.close_streams()`
+
+## `Site` & Helpers
+
+- `Site` accessors: `.assets()`, `.build_id()`, `.public_url()`, `.default_locale()`, `.is_supported_locale()`, `.default_client_cache()`, `.renderer()`, `.revalidator()`.
+- `sverust::render(server_js, &SsrRequest) -> Result<SsrOutput, SsrError>` — standalone one-shot Boa render.
+- Constants: `SSR_STACK_SIZE` (`8 MiB`), `PAGE_JSON_MEDIA_TYPE` (`"application/vnd.sverust.page+json"`), `REVALIDATION_PATH` (`"/_sverust/revalidation"`), `DEFAULT_IDLE_TIMEOUT` (`60s`).

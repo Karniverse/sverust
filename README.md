@@ -13,26 +13,20 @@
 
 Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — Rust owns routing, data loaders (`page.rs`), redirects, metadata, APIs, static HTML embedding, and SSE cache revalidation — while swapping React 19 for **Svelte 5** and defaulting to **reused-context pure-Rust Boa workers**.
 
-- **Zero Node.js at runtime:** Build-time compilation uses `svelte/compiler` + `esbuild`; production deploys as a single native executable.
-- **Pure Rust by default:** Uses `boa_engine 0.22.0` (`default-features = false, features = ["float16", "xsum"]`) — no C compiler, no V8 download, effortless static `musl` / `aarch64` cross-compilation. Opt-in `boa-intl` feature enables `boa_engine/intl_bundled`.
-- **Ultra-low memory footprint:** Defaults to **1 lazy Boa worker** (GC'd right after `server.js` init and retired after **60s idle**) and a Tokio runtime capped to `1..=4` threads. Measured on `examples/starter` (release): **1.09 MB Private** idle / **6.06 MB Private** active dynamic SSR / **3.14 MB Private** after idle retirement.
+- **Zero Node.js or Bun at runtime:** Build-time compilation uses `svelte/compiler` + `esbuild` via `node` or `bun`; production deploys as a single native executable.
+- **Interactive `npm` / `bun` / `pnpm` / `yarn` support:** `cargo sverust new` detects installed package managers, prompts interactively (`Enter` defaults to `npm`), and auto-installs dependencies (or skip with `--no-install` / `--pm`). Missing deps in `dev` trigger the same prompt.
+- **Pure Rust by default:** Uses `boa_engine 0.22.0` (`default-features = false, features = ["float16", "xsum"]`) — no C compiler, no V8 download, effortless static `musl` / `aarch64` cross-compilation. Opt-in `boa-intl` enables `boa_engine/intl_bundled`.
+- **Ultra-low memory footprint:** Defaults to **1 lazy Boa worker** (GC'd after `server.js` init, retired after **60s idle**) and Tokio capped to `1..=4` threads. Measured on `examples/starter` (release): **1.09 MB Private** idle / **6.06 MB Private** active dynamic SSR / **3.14 MB Private** after idle retirement (**3.26 MiB** observed on real Orange Pi Zero 2W `aarch64`).
 - **Fast pure-Rust SSR:** Reusing one `Context` per worker thread delivered **1.49 ms p50 (~598 req/s single-thread)** in the Day-1 spike ([spikes/boa-svelte5](https://github.com/Karniverse/sverust/tree/main/spikes/boa-svelte5)), **25× faster** than re-parsing per request.
 - **Native layout wrapping:** `cargo-sverust` generates real Svelte 5 wrapper components nesting `layout.svelte` → `page.svelte` for single-pass SSR and clean hydration.
-
-## Workspace Layout
-
-- `crates/sverust` — Runtime engine (`App`, `Page`, `Metadata`, `RedirectKind`, `Revalidator`, `SsrWorkerPool`, `render()`, `app!()` / `assets!()` / `built_html!()`).
-- `cli` — `cargo-sverust` CLI (`new`, `dev`, `build`, `check`, `bundle`, `doctor`).
-- `examples/starter` — End-to-end sample app with static HTML, dynamic `page.rs` loader, interactive Svelte 5 runes, `/api/health`, `308` redirect, soft navigation, and custom 404.
-- `spikes/boa-svelte5` — Day-1 proof-of-concept and fresh-vs-reused Boa benchmark.
 
 ## Quick Start (via crates.io)
 
 ```sh
 cargo install cargo-sverust --locked
-cargo sverust new my-app
+cargo sverust new my-app           # Full starter (/ welcome + offline /docs) + interactive PM install
+# Options: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y
 cd my-app
-npm install
 cargo sverust dev
 ```
 
@@ -40,7 +34,7 @@ For project-local CLI installs without touching `~/.cargo/bin`:
 
 ```sh
 cargo install cargo-sverust --locked --root .tools
-./.tools/bin/cargo-sverust dev
+./.tools/bin/cargo-sverust new my-app
 ```
 
 ## Build & Release Single Binary
@@ -48,47 +42,24 @@ cargo install cargo-sverust --locked --root .tools
 ```sh
 # Optional: bake matching production origin for embedded static HTML
 SVERUST_PUBLIC_URL=https://your-domain.com cargo sverust build
-```
 
-This bundles Svelte 5 assets, renders static HTML into `dist/static/`, and embeds everything into `target/release/<app-name>` (no Node.js or `dist/` required at runtime).
-
-### Cross-Compiling Static Linux (`x86_64` & `aarch64`)
-
-Add the target once with `rustup`:
-
-```sh
+# Static Linux cross-compiles (auto-uses bundled rust-lld, zero Docker/C toolchain)
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-```
-
-Then cross-compile in one command (runs static HTML generation on the host first and automatically uses bundled `rust-lld` for `*-musl` targets — zero Docker, zero C toolchain):
-
-```sh
 cargo sverust build --target x86_64-unknown-linux-musl
 cargo sverust build --target aarch64-unknown-linux-musl
 ```
 
-Verified static release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
+Verified release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
 
 | Target | Binary Size |
 | --- | :---: |
 | `x86_64-pc-windows-msvc` | `11.03 MB` |
 | `x86_64-unknown-linux-musl` | `9.74 MB` |
-| `aarch64-unknown-linux-musl` (e.g., Orange Pi Zero 2W) | `8.18 MB` |
-
-For even smaller binaries, add this to your app's `Cargo.toml`:
-
-```toml
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
-```
+| `aarch64-unknown-linux-musl` (Orange Pi Zero 2W) | `8.18 MB` |
 
 ## Launch Flags & Memory Tuning
 
-Override listen address, port, or worker tuning at launch (precedence: **CLI flags > env vars > `.sverust.config`**):
+Precedence: **CLI flags > env vars > `.sverust.config`**
 
 ```sh
 ./my-app --port 8080
@@ -107,11 +78,27 @@ cargo sverust dev --port 8080 --no-watch
 | Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | — | `60` (`0` disables) |
 | Tokio threads | — | `SVERUST_RUNTIME_THREADS` | — | `1..=4` |
 
+## Documentation
+
+- [Getting Started](docs/getting-started.md) — install, interactive `npm`/`bun`/`pnpm`/`yarn`, `new`, `dev`, `check`, `doctor`
+- [Routing & Loaders](docs/routing-and-loaders.md) — `app/**/page.svelte`, `[param]`, `[locale]`, `layout.svelte`, `page.rs`, APIs, redirects
+- [Rendering, Memory & Caching](docs/rendering-and-caching.md) — Boa worker pool, GC, idle retirement, `boa-intl`, `server_only()`, `client_cache()`, SSE `Revalidator`
+- [Static HTML & Configuration](docs/static-html-and-config.md) — `.sverust.config`, `static_paths`, `prerender()`, `with_static_dir()`, `schema_version()`, `retain_assets()`
+- [Deployment & Cross-Compilation](docs/deployment.md) — single-binary release, `x86_64`/`aarch64` `musl`, `[profile.release]` tuning, `systemd`
+- [API Reference](docs/api-reference.md) — `App`, `Page`, `Metadata`, `Revalidator`, `Site`, `render()`, macros
+
+## Workspace Layout
+
+- `crates/sverust` — Runtime engine (`App`, `Page`, `Metadata`, `RedirectKind`, `Revalidator`, `SsrWorkerPool`, `render()`, `app!()` / `assets!()` / `built_html!()`).
+- `cli` — `cargo-sverust` CLI (`new`, `dev`, `build`, `check`, `bundle`, `doctor`).
+- `examples/starter` — Sample app with static HTML, dynamic `page.rs`, Svelte 5 runes, `/api/health`, `308` redirect, soft navigation, and custom 404.
+- `spikes/boa-svelte5` — Day-1 proof-of-concept and fresh-vs-reused Boa benchmark.
+
 ## Quick Try (from workspace root)
 
 ```sh
 cd examples/starter
-npm install
+npm install   # or: bun install
 cargo run --manifest-path ../../cli/Cargo.toml -- doctor
 cargo run --manifest-path ../../cli/Cargo.toml -- build
 ```
@@ -124,7 +111,7 @@ Sverust defaults to pure-Rust `boa_engine` with reused per-thread contexts. Beca
 
 ## Roadmap
 
+- First-class `public/` static files & `App::extension()` / `App::layer()` ergonomics for shared state in `page.rs`
 - GitHub Actions CI & multi-platform release workflow (`windows`, `linux-x86_64-musl`, `linux-aarch64-musl`)
-- Code-split client routes for larger multi-page apps
-- Optional `v8` backend (`default-features = false, features = ["v8"]`) if JS-heavy workloads require it
-- Documentation guides (`docs/`) for configuration, redirects, static HTML, and `systemd` deployment
+- Route-level code splitting for `client.js`
+- Optional `v8` backend (`default-features = false, features = ["v8"]`) only if JS-heavy workloads require it

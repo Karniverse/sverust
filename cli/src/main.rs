@@ -1,6 +1,7 @@
 mod bundler;
 mod config;
 mod discovery;
+mod pm;
 mod template;
 
 use serde::Deserialize;
@@ -82,10 +83,32 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
     println!("Sverust doctor ({})", root.display());
     let rustc = check_tool("rustc", "--version")?;
     let cargo = check_tool("cargo", "--version")?;
-    let node = check_tool("node", "--version")?;
     println!("  [OK] {rustc}");
     println!("  [OK] {cargo}");
-    println!("  [OK] node {node}");
+
+    let runtimes = pm::detect_installed_runtimes();
+    if runtimes.is_empty() {
+        return Err("no JS runtime found on PATH (install Node.js or Bun)".into());
+    }
+    let rt_names: Vec<&str> = runtimes.iter().map(|r| r.name()).collect();
+    let selected_rt = pm::select_js_runtime(root)?;
+    println!(
+        "  [OK] JS build runtimes detected: {} (selected: {})",
+        rt_names.join(", "),
+        selected_rt.name()
+    );
+
+    let pms = pm::detect_installed_pms();
+    let pm_names: Vec<&str> = pms.iter().map(|p| p.name()).collect();
+    println!(
+        "  [{}] package managers detected: {}",
+        if pms.is_empty() { "--" } else { "OK" },
+        if pms.is_empty() {
+            "none".to_string()
+        } else {
+            pm_names.join(", ")
+        }
+    );
 
     let pkg = read_bin_name(root)?;
     println!("  [OK] Cargo.toml package `{pkg}`");
@@ -99,10 +122,10 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
     );
 
     if !root.join("node_modules/svelte/package.json").is_file() {
-        return Err("missing `node_modules/svelte`; run `npm install`".into());
+        return Err("missing `node_modules/svelte`; run `npm install` or `bun install`".into());
     }
     if !root.join("node_modules/esbuild/package.json").is_file() {
-        return Err("missing `node_modules/esbuild`; run `npm install`".into());
+        return Err("missing `node_modules/esbuild`; run `npm install` or `bun install`".into());
     }
     println!("  [OK] node_modules/svelte and node_modules/esbuild present");
 
@@ -234,15 +257,119 @@ fn stop_child(child: &mut Option<Child>) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct NewOptions {
+    name: String,
+    minimal: bool,
+    pm: Option<pm::PmChoice>,
+    no_install: bool,
+    assume_yes: bool,
+}
+
+fn parse_pm_flag_value(flag: &str, val: &str) -> Result<pm::PmChoice, String> {
+    pm::PackageManager::from_name(val).ok_or_else(|| {
+        format!("invalid `{flag}` value `{val}` (expected npm, bun, pnpm, yarn, or none)")
+    })
+}
+
+fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
+    let mut name: Option<String> = None;
+    let mut minimal = false;
+    let mut explicit_pm = None;
+    let mut no_install = false;
+    let mut assume_yes = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--minimal" {
+            minimal = true;
+            i += 1;
+        } else if arg == "--no-install" {
+            no_install = true;
+            i += 1;
+        } else if arg == "-y" || arg == "--yes" {
+            assume_yes = true;
+            i += 1;
+        } else if arg == "--pm" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--pm`".to_string())?;
+            explicit_pm = Some(parse_pm_flag_value("--pm", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--pm=") {
+            explicit_pm = Some(parse_pm_flag_value("--pm", val)?);
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "unknown flag `{arg}` for `cargo sverust new` (supported: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes)"
+            ));
+        } else if name.is_none() {
+            name = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(format!("unexpected extra argument `{arg}` for `cargo sverust new`"));
+        }
+    }
+
+    Ok(NewOptions {
+        name: name.unwrap_or_else(|| "my-app".to_string()),
+        minimal,
+        pm: explicit_pm,
+        no_install,
+        assume_yes,
+    })
+}
+
+fn cmd_new(opts: &NewOptions) -> Result<(), String> {
+    template::scaffold(&opts.name, opts.minimal)?;
+    let app_dir = Path::new(&opts.name);
+    let kind = if opts.minimal { "minimal" } else { "full (with /docs)" };
+    println!("Created Sverust {kind} app `{}`.", opts.name);
+
+    let choice = pm::choose_package_manager(
+        app_dir,
+        opts.pm,
+        opts.no_install,
+        opts.assume_yes,
+        false,
+        "Install Svelte 5 & esbuild build dependencies now?",
+    )?;
+
+    match choice {
+        pm::PmChoice::Use(tool) => {
+            pm::run_install(app_dir, tool)?;
+            println!();
+            println!("Ready! Next:");
+            println!("  cd {}", opts.name);
+            println!("  cargo sverust dev");
+        }
+        pm::PmChoice::Skip => {
+            println!();
+            println!("Next:");
+            println!("  cd {}", opts.name);
+            println!("  npm install      # or: bun install");
+            println!("  cargo sverust dev");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DevOptions {
     watch: bool,
+    pm: Option<pm::PmChoice>,
+    no_install: bool,
+    assume_yes: bool,
     server_args: Vec<String>,
 }
 
 fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
     let mut opts = DevOptions {
         watch: true,
+        pm: None,
+        no_install: false,
+        assume_yes: false,
         server_args: Vec::new(),
     };
     let mut i = 0;
@@ -250,6 +377,21 @@ fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
         let arg = args[i].as_str();
         if arg == "--no-watch" {
             opts.watch = false;
+            i += 1;
+        } else if arg == "--no-install" {
+            opts.no_install = true;
+            i += 1;
+        } else if arg == "-y" || arg == "--yes" {
+            opts.assume_yes = true;
+            i += 1;
+        } else if arg == "--pm" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--pm`".to_string())?;
+            opts.pm = Some(parse_pm_flag_value("--pm", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--pm=") {
+            opts.pm = Some(parse_pm_flag_value("--pm", val)?);
             i += 1;
         } else if arg == "--port" || arg == "-p" {
             let val = args
@@ -316,11 +458,35 @@ fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
             break;
         } else {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --port/-p, --host, --addr, --workers, --idle-timeout)"
+                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --no-install, --pm, -y/--yes, --port/-p, --host, --addr, --workers, --idle-timeout)"
             ));
         }
     }
     Ok(opts)
+}
+
+fn ensure_deps_installed(root: &Path, opts: &DevOptions) -> Result<(), String> {
+    let has_svelte = root.join("node_modules/svelte/package.json").is_file();
+    let has_esbuild = root.join("node_modules/esbuild/package.json").is_file();
+    if has_svelte && has_esbuild {
+        return Ok(());
+    }
+    println!("[sverust] Missing node_modules (svelte/esbuild).");
+    let choice = pm::choose_package_manager(
+        root,
+        opts.pm,
+        opts.no_install,
+        opts.assume_yes,
+        true,
+        "Install missing build dependencies now?",
+    )?;
+    match choice {
+        pm::PmChoice::Use(tool) => pm::run_install(root, tool),
+        pm::PmChoice::Skip => Err(
+            "missing `node_modules/svelte` or `node_modules/esbuild`; run `npm install` or `bun install` first"
+                .into(),
+        ),
+    }
 }
 
 fn build_and_spawn_dev(root: &Path, bin_name: &str, server_args: &[String]) -> Result<Child, String> {
@@ -348,6 +514,7 @@ fn build_and_spawn_dev(root: &Path, bin_name: &str, server_args: &[String]) -> R
 }
 
 fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
+    ensure_deps_installed(root, opts)?;
     let bin_name = read_bin_name(root)?;
 
     if !opts.watch {
@@ -595,10 +762,7 @@ fn main() -> ExitCode {
     };
 
     let res = match args.first().map(String::as_str) {
-        Some("new") => {
-            let name = args.get(1).map(String::as_str).unwrap_or("my-app");
-            template::scaffold(name)
-        }
+        Some("new") => parse_new_args(&args[1..]).and_then(|opts| cmd_new(&opts)),
         Some("dev") => parse_dev_args(&args[1..]).and_then(|opts| cmd_dev(&root, &opts)),
         Some("build") => parse_build_target(&args[1..]).and_then(|t| cmd_build(&root, t.as_deref())),
         Some("check") => cmd_check(&root),
@@ -608,15 +772,17 @@ fn main() -> ExitCode {
             println!("cargo sverust — build single-binary Rust + Axum + Svelte 5 SSR apps");
             println!();
             println!("Commands:");
-            println!("  new [name]         Scaffold a new Sverust application");
+            println!("  new [name] [opts]  Scaffold a new Sverust app (full welcome + offline /docs)");
+            println!("                     Options: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes");
             println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
-            println!("                     Options: --no-watch, --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
+            println!("                     Options: --no-watch, --no-install, --pm <tool>, -y/--yes");
+            println!("                              --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
             println!("                              --workers <N>, --idle-timeout <SECS>");
             println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
             println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
-            println!("  doctor             Validate toolchain, config, dependencies, and routes");
+            println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");
             Ok(())
         }
         Some(other) => Err(format!("unknown subcommand `{other}` (try `cargo sverust help`)")),
@@ -641,11 +807,14 @@ mod tests {
 
     #[test]
     fn parses_dev_flags_and_rejects_bad_input() {
-        let opts = parse_dev_args(&args(&["--no-watch", "-p", "8080", "--host", "0.0.0.0", "--workers", "2", "--idle-timeout", "30"])).unwrap();
+        let opts = parse_dev_args(&args(&["--no-watch", "--no-install", "--pm", "bun", "-y", "-p", "8080", "--host", "0.0.0.0", "--workers", "2", "--idle-timeout", "30"])).unwrap();
         assert_eq!(
             opts,
             DevOptions {
                 watch: false,
+                pm: Some(crate::pm::PmChoice::Use(crate::pm::PackageManager::Bun)),
+                no_install: true,
+                assume_yes: true,
                 server_args: args(&["-p", "8080", "--host", "0.0.0.0", "--workers", "2", "--idle-timeout", "30"]),
             }
         );
@@ -658,7 +827,31 @@ mod tests {
         assert!(parse_dev_args(&args(&["--port", "nope"])).is_err());
         assert!(parse_dev_args(&args(&["--workers", "0"])).is_err());
         assert!(parse_dev_args(&args(&["--idle-timeout", "abc"])).is_err());
+        assert!(parse_dev_args(&args(&["--pm", "deno"])).is_err());
         assert!(parse_dev_args(&args(&["--wat"])).is_err());
+    }
+
+    #[test]
+    fn parses_new_flags_in_any_order() {
+        use super::{NewOptions, parse_new_args};
+        use crate::pm::{PackageManager, PmChoice};
+
+        assert_eq!(
+            parse_new_args(&args(&["--minimal", "demo", "--pm=bun", "-y"])).unwrap(),
+            NewOptions {
+                name: "demo".into(),
+                minimal: true,
+                pm: Some(PmChoice::Use(PackageManager::Bun)),
+                no_install: false,
+                assume_yes: true,
+            }
+        );
+        assert_eq!(
+            parse_new_args(&args(&["--no-install"])).unwrap().name,
+            "my-app"
+        );
+        assert!(parse_new_args(&args(&["a", "b"])).is_err());
+        assert!(parse_new_args(&args(&["--unknown"])).is_err());
     }
 
     #[test]

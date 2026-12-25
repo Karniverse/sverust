@@ -5,15 +5,18 @@ CLI for creating, developing, validating, and building single-binary [Sverust](h
 ## Install
 
 ```sh
+# Global
 cargo install cargo-sverust --locked
+
+# Or project-local (keeps ~/.cargo/bin clean)
+cargo install cargo-sverust --locked --root .tools
 ```
 
 ## Quick Start
 
 ```sh
-cargo sverust new my-app
+cargo sverust new my-app       # Full starter (/ + offline /docs) + interactive PM prompt (Enter = npm)
 cd my-app
-npm install
 cargo sverust dev
 ```
 
@@ -21,17 +24,21 @@ cargo sverust dev
 
 | Command | Description |
 | --- | --- |
-| `cargo sverust new [name]` | Scaffold a new Sverust application |
-| `cargo sverust dev [options]` | Bundle, run debug server, and auto-restart on edits (`--no-watch`, `--port`/`-p`, `--host`, `--addr`) |
+| `cargo sverust new [name] [opts]` | Scaffold full or `--minimal` app; interactive PM picker (`--pm <npm\|bun\|pnpm\|yarn\|none>`, `--no-install`, `-y`/`--yes`) |
+| `cargo sverust dev [options]` | Auto-prompt missing deps, bundle, run debug server, and auto-restart on edits (`--no-watch`, `--no-install`, `--pm`, `-y`, `--port`/`-p`, `--host`, `--addr`, `--workers`, `--idle-timeout`) |
 | `cargo sverust build [--target TRIPLE]` | Bundle, generate static HTML on host, and compile release binary (auto-uses bundled `rust-lld` for `*-musl`) |
 | `cargo sverust check` | Validate config/routes and run local `svelte-check` / `tsc` |
 | `cargo sverust bundle [--release]` | Generate `dist/` bundles and Rust modules without `cargo build` |
-| `cargo sverust doctor` | Validate toolchain, `.sverust.config`, dependencies, and routes |
+| `cargo sverust doctor` | Validate toolchain, JS runtimes (`node`/`bun`), package managers, `.sverust.config`, deps, and routes |
 
 ## Requirements
 
 - Rust toolchain (edition 2024)
-- Node.js (used at build time for `svelte/compiler` and `esbuild`; production runs as a single native executable)
+- Node.js **or** Bun (used only at build time for `svelte/compiler` and `esbuild`; production runs as a single native executable)
+
+## Documentation
+
+Full guides: https://github.com/Karniverse/sverust/tree/main/docs
 
 ## License
 
