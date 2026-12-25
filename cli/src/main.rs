@@ -234,7 +234,60 @@ fn stop_child(child: &mut Option<Child>) {
     }
 }
 
-fn build_and_spawn_dev(root: &Path, bin_name: &str) -> Result<Child, String> {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DevOptions {
+    watch: bool,
+    server_args: Vec<String>,
+}
+
+fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
+    let mut opts = DevOptions {
+        watch: true,
+        server_args: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--no-watch" {
+            opts.watch = false;
+            i += 1;
+        } else if arg == "--port" || arg == "-p" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for `{arg}`"))?;
+            val.parse::<u16>()
+                .map_err(|_| format!("invalid `{arg}` value `{val}` (expected integer 0..=65535)"))?;
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--port=") {
+            val.parse::<u16>()
+                .map_err(|_| format!("invalid `--port` value `{val}` (expected integer 0..=65535)"))?;
+            opts.server_args.push(arg.to_string());
+            i += 1;
+        } else if arg == "--host" || arg == "--addr" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for `{arg}`"))?;
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if arg.starts_with("--host=") || arg.starts_with("--addr=") {
+            opts.server_args.push(arg.to_string());
+            i += 1;
+        } else if arg == "--" {
+            opts.server_args.extend(args[i + 1..].iter().cloned());
+            break;
+        } else {
+            return Err(format!(
+                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --port/-p, --host, --addr)"
+            ));
+        }
+    }
+    Ok(opts)
+}
+
+fn build_and_spawn_dev(root: &Path, bin_name: &str, server_args: &[String]) -> Result<Child, String> {
     let cfg = config::Config::load(root)?;
     let manifest = discovery::discover(root)?;
     bundler::write_empty_static_html_rs(root)?;
@@ -252,16 +305,17 @@ fn build_and_spawn_dev(root: &Path, bin_name: &str) -> Result<Child, String> {
 
     let bin_path = find_built_binary(root, bin_name, "debug")?;
     Command::new(&bin_path)
+        .args(server_args)
         .current_dir(root)
         .spawn()
         .map_err(|e| format!("failed to start `{}`: {e}", bin_path.display()))
 }
 
-fn cmd_dev(root: &Path, watch: bool) -> Result<(), String> {
+fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
     let bin_name = read_bin_name(root)?;
 
-    if !watch {
-        let mut child = build_and_spawn_dev(root, &bin_name)?;
+    if !opts.watch {
+        let mut child = build_and_spawn_dev(root, &bin_name, &opts.server_args)?;
         let status = child
             .wait()
             .map_err(|e| format!("failed waiting for dev server: {e}"))?;
@@ -272,7 +326,7 @@ fn cmd_dev(root: &Path, watch: bool) -> Result<(), String> {
     }
 
     let mut snap = take_snapshot(root);
-    let mut child: Option<Child> = match build_and_spawn_dev(root, &bin_name) {
+    let mut child: Option<Child> = match build_and_spawn_dev(root, &bin_name, &opts.server_args) {
         Ok(c) => Some(c),
         Err(err) => {
             eprintln!("[sverust] Initial build failed: {err}");
@@ -312,7 +366,7 @@ fn cmd_dev(root: &Path, watch: bool) -> Result<(), String> {
             println!("[sverust] Change detected — rebuilding and restarting...");
             stop_child(&mut child);
             announced_exit = false;
-            match build_and_spawn_dev(root, &bin_name) {
+            match build_and_spawn_dev(root, &bin_name, &opts.server_args) {
                 Ok(c) => child = Some(c),
                 Err(err) => {
                     eprintln!("[sverust] Rebuild failed: {err}");
@@ -399,7 +453,7 @@ fn main() -> ExitCode {
             let name = args.get(1).map(String::as_str).unwrap_or("my-app");
             template::scaffold(name)
         }
-        Some("dev") => cmd_dev(&root, !args.iter().any(|a| a == "--no-watch")),
+        Some("dev") => parse_dev_args(&args[1..]).and_then(|opts| cmd_dev(&root, &opts)),
         Some("build") => cmd_build(&root),
         Some("check") => cmd_check(&root),
         Some("doctor") => cmd_doctor(&root),
@@ -409,7 +463,8 @@ fn main() -> ExitCode {
             println!();
             println!("Commands:");
             println!("  new [name]         Scaffold a new Sverust application");
-            println!("  dev [--no-watch]   Bundle Svelte 5 assets, run debug server, and auto-restart on edits");
+            println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
+            println!("                     Options: --no-watch, --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
             println!("  build              Bundle, generate static HTML, and compile release binary");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
@@ -425,5 +480,34 @@ fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DevOptions, parse_dev_args};
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parses_dev_flags_and_rejects_bad_input() {
+        let opts = parse_dev_args(&args(&["--no-watch", "-p", "8080", "--host", "0.0.0.0"])).unwrap();
+        assert_eq!(
+            opts,
+            DevOptions {
+                watch: false,
+                server_args: args(&["-p", "8080", "--host", "0.0.0.0"]),
+            }
+        );
+
+        let eq = parse_dev_args(&args(&["--port=4567", "--addr=127.0.0.1:4567"])).unwrap();
+        assert!(eq.watch);
+        assert_eq!(eq.server_args, args(&["--port=4567", "--addr=127.0.0.1:4567"]));
+
+        assert!(parse_dev_args(&args(&["--port"])).is_err());
+        assert!(parse_dev_args(&args(&["--port", "nope"])).is_err());
+        assert!(parse_dev_args(&args(&["--wat"])).is_err());
     }
 }

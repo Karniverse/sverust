@@ -751,9 +751,9 @@ impl App {
             .enable_all()
             .thread_stack_size(SSR_STACK_SIZE)
             .build()?;
-        let addr_str =
+        let base_addr =
             std::env::var("SVERUST_ADDR").unwrap_or_else(|_| default_address.to_string());
-        rt.block_on(self.serve_async_with_shutdown(&addr_str, shutdown))
+        rt.block_on(self.serve_async_with_shutdown(&base_addr, shutdown))
     }
 
     /// Serve inside an existing Tokio runtime (including `current_thread`) with graceful drain.
@@ -764,6 +764,10 @@ impl App {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let resolved_address = apply_addr_flags(address, &args)?;
+        let address = resolved_address.as_str();
+
         if let Some(dir) = prerender_arg() {
             let allow_fallback = address
                 .parse::<SocketAddr>()
@@ -928,6 +932,125 @@ fn prerender_arg() -> Option<PathBuf> {
     None
 }
 
+fn parse_port(raw: &str) -> io::Result<u16> {
+    raw.parse::<u16>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid --port value `{raw}` (expected integer 0..=65535)"),
+        )
+    })
+}
+
+fn split_host_port(addr: &str) -> (String, u16) {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        let host = match sock.ip() {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        return (host, sock.port());
+    }
+    if let Some((h, p)) = addr.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h.to_string(), port);
+    }
+    ("127.0.0.1".to_string(), 3000)
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    let formatted_host = if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    format!("{formatted_host}:{port}")
+}
+
+/// Apply optional `--addr`, `--host`, and `--port` / `-p` launch flags on top of `base_addr`.
+/// Unrelated application flags are ignored.
+fn apply_addr_flags(base_addr: &str, args: &[String]) -> io::Result<String> {
+    let mut addr_override: Option<String> = None;
+    let mut host_override: Option<String> = None;
+    let mut port_override: Option<u16> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--port" || arg == "-p" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, format!("missing value for `{arg}`"))
+            })?;
+            port_override = Some(parse_port(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--port=") {
+            port_override = Some(parse_port(val)?);
+            i += 1;
+        } else if arg == "--host" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing value for `--host`")
+            })?;
+            if val.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--host cannot be empty"));
+            }
+            host_override = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--host=") {
+            if val.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--host cannot be empty"));
+            }
+            host_override = Some(val.to_string());
+            i += 1;
+        } else if arg == "--addr" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing value for `--addr`")
+            })?;
+            addr_override = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--addr=") {
+            addr_override = Some(val.to_string());
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if addr_override.is_none() && host_override.is_none() && port_override.is_none() {
+        return Ok(base_addr.to_string());
+    }
+
+    let seed = addr_override.as_deref().unwrap_or(base_addr);
+    let (mut host, mut port) = split_host_port(seed);
+    if addr_override.is_some() {
+        let sock: SocketAddr = seed.parse().map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid --addr value `{seed}`: {e}"),
+            )
+        })?;
+        host = match sock.ip() {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        port = sock.port();
+    }
+    if let Some(h) = host_override {
+        if h.contains(':') && h.parse::<std::net::Ipv6Addr>().is_err() && !(h.starts_with('[') && h.ends_with(']')) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid --host value `{h}` (do not include a port; use --port or --addr)"),
+            ));
+        }
+        host = h;
+    }
+    if let Some(p) = port_override {
+        port = p;
+    }
+    Ok(format_host_port(&host, port))
+}
+
 fn resolve_public_url(address: &str, allow_addr_fallback: bool) -> io::Result<Url> {
     let raw = match std::env::var("SVERUST_PUBLIC_URL") {
         Ok(v) => v,
@@ -1029,4 +1152,36 @@ async fn revalidation_handler(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     site.revalidator().sse_response(since)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_addr_flags;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn applies_port_host_and_addr_flags() {
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&[])).unwrap(), "127.0.0.1:3000");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--port", "8080"])).unwrap(), "127.0.0.1:8080");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["-p", "9090"])).unwrap(), "127.0.0.1:9090");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--port=4321"])).unwrap(), "127.0.0.1:4321");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--host", "0.0.0.0", "-p", "8000"])).unwrap(), "0.0.0.0:8000");
+        assert_eq!(apply_addr_flags("[::1]:3000", &args(&["--port", "8081"])).unwrap(), "[::1]:8081");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--host", "::1", "--port", "8082"])).unwrap(), "[::1]:8082");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--addr", "0.0.0.0:5000"])).unwrap(), "0.0.0.0:5000");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--custom-flag", "foo", "--port", "7777"])).unwrap(), "127.0.0.1:7777");
+        assert_eq!(apply_addr_flags("127.0.0.1:3000", &args(&["--", "--port", "7777"])).unwrap(), "127.0.0.1:3000");
+    }
+
+    #[test]
+    fn rejects_invalid_addr_flags() {
+        assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--port"])).is_err());
+        assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--port", "abc"])).is_err());
+        assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--port", "70000"])).is_err());
+        assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--host", "127.0.0.1:8080"])).is_err());
+        assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--addr", "not-an-addr"])).is_err());
+    }
 }

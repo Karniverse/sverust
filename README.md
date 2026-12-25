@@ -53,6 +53,15 @@ cargo run --manifest-path ../../cli/Cargo.toml -- build
 
 Then run the built executable (`../../target/release/sverust-starter`) and open `http://127.0.0.1:3100`.
 
+Override the listen address or port at launch with flags (precedence: flags > `SVERUST_ADDR` > `.sverust.config`):
+
+```sh
+./sverust-starter --port 8080
+./sverust-starter -p 8080 --host 0.0.0.0
+./sverust-starter --addr 127.0.0.1:9000
+cargo sverust dev --port 8080
+```
+
 ## Engine Choice (Boa Default, No V8 Needed Yet)
 
 Sverust defaults to pure-Rust `boa_engine` with reused per-thread contexts. Because Svelte 5 compiles to lightweight string-builder functions rather than a Virtual DOM runtime, Boa delivers fast SSR with minimal idle RAM, zero C/C++ toolchains, and straightforward static `musl` / `aarch64` cross-compilation. An optional `v8` backend is deferred until real JS-heavy workloads demand JIT throughput.
