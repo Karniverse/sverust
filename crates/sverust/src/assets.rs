@@ -1,3 +1,7 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 /// Metadata for a single discovered Svelte 5 page route.
 #[derive(Debug, Clone, Copy)]
 pub struct PageAsset {
@@ -65,5 +69,61 @@ impl StaticHtmlBundle {
             .iter()
             .find(|e| e.path == path)
             .map(|e| e.html)
+    }
+}
+
+/// JSON manifest written alongside external prerendered HTML files by `App::prerender`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticDirManifest {
+    pub build_id: String,
+    pub public_url: String,
+    pub files: BTreeMap<String, String>,
+}
+
+/// Runtime loader for an external prerendered directory (`manifest.json` + `<sha256>.html`).
+#[derive(Debug, Clone)]
+pub(crate) struct StaticDir {
+    dir: PathBuf,
+    files: BTreeMap<String, String>,
+}
+
+fn is_safe_static_filename(name: &str) -> bool {
+    let Some(hex) = name.strip_suffix(".html") else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl StaticDir {
+    pub(crate) fn load(dir: &Path, expected_build_id: &str, expected_public_url: &str) -> Option<Self> {
+        let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+        let manifest: StaticDirManifest = serde_json::from_str(&raw).ok()?;
+        if manifest.build_id != expected_build_id {
+            return None;
+        }
+        if manifest.public_url.trim_end_matches('/') != expected_public_url.trim_end_matches('/') {
+            return None;
+        }
+        let files: BTreeMap<String, String> = manifest
+            .files
+            .into_iter()
+            .filter(|(route, file)| route.starts_with('/') && is_safe_static_filename(file))
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        Some(Self {
+            dir: dir.to_path_buf(),
+            files,
+        })
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(crate) async fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let file = self.files.get(path)?;
+        tokio::fs::read(self.dir.join(file)).await.ok()
     }
 }

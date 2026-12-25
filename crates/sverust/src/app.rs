@@ -1,3 +1,4 @@
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, RawPathParams, State};
 use axum::handler::Handler;
@@ -5,25 +6,28 @@ use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOK
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, get};
-use axum::Router;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::ServiceExt;
 use url::Url;
 
-use crate::assets::{Assets, StaticHtmlBundle};
+use crate::assets::{Assets, StaticDir, StaticDirManifest, StaticHtmlBundle};
 use crate::metadata::Metadata;
 use crate::page::Page;
 use crate::redirect::{RedirectKind, RedirectRule, build_location, validate_redirect};
 use crate::renderer::SsrWorkerPool;
 use crate::revalidation::Revalidator;
 use crate::{PAGE_JSON_MEDIA_TYPE, REVALIDATION_PATH, SSR_STACK_SIZE};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Shared runtime state accessible inside Axum handlers.
 #[derive(Clone)]
@@ -33,6 +37,7 @@ pub struct Site {
 
 struct SiteInner {
     assets: Assets,
+    build_id: String,
     public_url: Url,
     default_locale: String,
     supported_locales: HashSet<String>,
@@ -41,13 +46,40 @@ struct SiteInner {
     renderer: SsrWorkerPool,
     revalidator: Revalidator,
     static_html: StaticHtmlBundle,
+    static_dir: Option<StaticDir>,
     page_semaphore: Arc<Semaphore>,
+    page_concurrency: usize,
+    page_queue_capacity: Option<usize>,
+    page_in_flight: Arc<AtomicUsize>,
     page_queue_timeout: Duration,
+}
+
+pub(crate) struct PagePermit {
+    _permit: OwnedSemaphorePermit,
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Drop for PagePermit {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct QueueWaitGuard(Arc<AtomicUsize>);
+
+impl Drop for QueueWaitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Site {
     pub fn assets(&self) -> &Assets {
         &self.inner.assets
+    }
+
+    pub fn build_id(&self) -> &str {
+        &self.inner.build_id
     }
 
     pub fn public_url(&self) -> &Url {
@@ -74,14 +106,31 @@ impl Site {
         &self.inner.revalidator
     }
 
-    pub(crate) async fn acquire_page_permit(&self) -> Result<OwnedSemaphorePermit, ()> {
+    pub(crate) async fn acquire_page_permit(&self) -> Result<PagePermit, ()> {
+        let current = self.inner.page_in_flight.fetch_add(1, Ordering::AcqRel);
+        let wait_guard = QueueWaitGuard(Arc::clone(&self.inner.page_in_flight));
+
+        if let Some(cap) = self.inner.page_queue_capacity {
+            let max_total = self.inner.page_concurrency.saturating_add(cap);
+            if current >= max_total {
+                return Err(());
+            }
+        }
+
         match tokio::time::timeout(
             self.inner.page_queue_timeout,
             self.inner.page_semaphore.clone().acquire_owned(),
         )
         .await
         {
-            Ok(Ok(permit)) => Ok(permit),
+            Ok(Ok(permit)) => {
+                // Transfer ownership of the in_flight count to PagePermit.
+                std::mem::forget(wait_guard);
+                Ok(PagePermit {
+                    _permit: permit,
+                    in_flight: Arc::clone(&self.inner.page_in_flight),
+                })
+            }
             _ => Err(()),
         }
     }
@@ -110,6 +159,8 @@ impl Site {
 /// Builder for a Sverust server-rendered Svelte 5 application.
 pub struct App {
     assets: Assets,
+    retained_assets: Vec<Assets>,
+    schema_version: Option<String>,
     default_locale: String,
     supported_locales: HashSet<String>,
     pages: Vec<(String, MethodRouter<Site>)>,
@@ -119,10 +170,12 @@ pub struct App {
     default_client_cache: Duration,
     boa_workers: usize,
     page_concurrency: usize,
+    page_queue_capacity: Option<usize>,
     page_queue_timeout: Duration,
     stream_limit: usize,
     shutdown_timeout: Duration,
     static_html: StaticHtmlBundle,
+    static_dir: Option<PathBuf>,
     static_paths_override: Vec<String>,
     static_html_enabled: bool,
     default_addr: String,
@@ -137,6 +190,8 @@ impl App {
             .unwrap_or(1);
         Self {
             assets,
+            retained_assets: Vec::new(),
+            schema_version: None,
             default_locale: default_locale.to_string(),
             supported_locales: HashSet::new(),
             pages: Vec::new(),
@@ -146,10 +201,12 @@ impl App {
             default_client_cache: Duration::ZERO,
             boa_workers,
             page_concurrency,
+            page_queue_capacity: None,
             page_queue_timeout: Duration::from_secs(15),
             stream_limit: 256,
             shutdown_timeout: Duration::from_secs(30),
             static_html: StaticHtmlBundle::empty(),
+            static_dir: None,
             static_paths_override: Vec::new(),
             static_html_enabled: true,
             default_addr: "127.0.0.1:3000".to_string(),
@@ -159,6 +216,18 @@ impl App {
 
     pub fn default_address(mut self, addr: impl Into<String>) -> Self {
         self.default_addr = addr.into();
+        self
+    }
+
+    /// Mix a Rust props contract version into `build_id` so caches invalidate even when JS assets are unchanged.
+    pub fn schema_version(mut self, version: impl Into<String>) -> Self {
+        self.schema_version = Some(version.into());
+        self
+    }
+
+    /// Continue serving content-addressed JS/CSS assets from a prior release during rollouts.
+    pub fn retain_assets(mut self, assets: Assets) -> Self {
+        self.retained_assets.push(assets);
         self
     }
 
@@ -192,6 +261,12 @@ impl App {
         self
     }
 
+    /// Serve prerendered static HTML files from an external directory containing `manifest.json` and `<sha256>.html`.
+    pub fn with_static_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.static_dir = Some(directory.into());
+        self
+    }
+
     pub fn with_boa_workers(mut self, count: usize) -> Self {
         self.boa_workers = count.max(1);
         self
@@ -199,6 +274,13 @@ impl App {
 
     pub fn page_concurrency(mut self, count: usize) -> Self {
         self.page_concurrency = count.max(1);
+        self
+    }
+
+    /// Cap queued dynamic page renders and wait timeout; excess or expired requests return HTTP 503.
+    pub fn page_queue(mut self, capacity: usize, timeout: Duration) -> Self {
+        self.page_queue_capacity = Some(capacity);
+        self.page_queue_timeout = timeout;
         self
     }
 
@@ -234,27 +316,44 @@ impl App {
         T: 'static,
     {
         assert!(
-            route != REVALIDATION_PATH,
+            route != REVALIDATION_PATH && !route.starts_with("/assets/sverust-v1-"),
             "route `{route}` is reserved by sverust"
         );
         assert!(
             self.assets.find_page(route).is_some(),
             "route `{route}` has no compiled Svelte page in Assets"
         );
-        self.pages.push((route.to_string(), get(handler)));
+        let handler = get(handler).layer(axum::middleware::from_fn(
+            move |req: Request<Body>, next: axum::middleware::Next| async move {
+                let site = req.extensions().get::<Site>().cloned();
+                if let Some(site) = site {
+                    match site.acquire_page_permit().await {
+                        Ok(_permit) => return next.run(req).await,
+                        Err(()) => {
+                            return (StatusCode::SERVICE_UNAVAILABLE, "Server busy")
+                                .into_response();
+                        }
+                    }
+                }
+                next.run(req).await
+            },
+        ));
+        self.pages.push((route.to_string(), handler));
         self
     }
 
     /// Register a loader-free file page route (`app/**/page.svelte` with no sibling `page.rs`).
     pub fn file_page(self, route: &str) -> Self {
-        self.page(route, |page: Page| async move { page.render_file_page().await })
+        self.page(route, |page: Page| async move {
+            page.render_file_page().await
+        })
     }
 
     /// Register an API route (any HTTP method, including `{*rest}` catch-alls).
     pub fn api(mut self, route: &str, router: MethodRouter<Site>) -> Self {
         assert!(
-            !route.starts_with("/assets/sverust-v1-"),
-            "API route `{route}` collides with reserved Sverust asset prefix"
+            route != REVALIDATION_PATH && !route.starts_with("/assets/sverust-v1-"),
+            "API route `{route}` collides with reserved Sverust path"
         );
         self.apis.push((route.to_string(), router));
         self
@@ -303,23 +402,47 @@ impl App {
     }
 
     pub fn is_static_build() -> bool {
-        std::env::args().any(|a| a == "--sverust-build-html")
+        prerender_arg().is_some() || std::env::args().any(|a| a == "--sverust-build-html")
+    }
+
+    fn effective_build_id(&self) -> String {
+        compute_build_id(self.assets.build_id, self.schema_version.as_deref())
+    }
+
+    /// Convert this app into an Axum `Router`, panicking if configuration is invalid.
+    pub fn into_router(self, public_url: Url) -> Router {
+        self.try_into_router(public_url)
+            .expect("invalid Sverust router configuration")
     }
 
     pub fn try_into_router(self, public_url: Url) -> io::Result<Router> {
         validate_public_url(&public_url)?;
+        check_param_name_collisions(&self.pages, &self.apis, &self.redirects)?;
 
+        let build_id = self.effective_build_id();
         let bypass_static = std::env::var("SVERUST_STATIC_HTML").as_deref() == Ok("0");
         let static_active = !bypass_static
             && self.static_html_enabled
             && !self.static_html.entries.is_empty()
-            && self.static_html.build_id == self.assets.build_id
+            && self.static_html.build_id == build_id
             && self.static_html.public_url.trim_end_matches('/')
                 == public_url.as_str().trim_end_matches('/');
+
+        let static_dir_path = self
+            .static_dir
+            .or_else(|| std::env::var_os("SVERUST_STATIC_DIR").map(PathBuf::from));
+        let static_dir = if !bypass_static && self.static_html_enabled {
+            static_dir_path
+                .as_deref()
+                .and_then(|dir| StaticDir::load(dir, &build_id, public_url.as_str()))
+        } else {
+            None
+        };
 
         let site = Site {
             inner: Arc::new(SiteInner {
                 assets: self.assets,
+                build_id,
                 public_url,
                 default_locale: self.default_locale,
                 supported_locales: self.supported_locales,
@@ -332,43 +455,51 @@ impl App {
                 } else {
                     StaticHtmlBundle::empty()
                 },
+                static_dir,
                 page_semaphore: Arc::new(Semaphore::new(self.page_concurrency)),
+                page_concurrency: self.page_concurrency,
+                page_queue_capacity: self.page_queue_capacity,
+                page_in_flight: Arc::new(AtomicUsize::new(0)),
                 page_queue_timeout: self.page_queue_timeout,
             }),
         };
 
         let mut router = Router::new();
+        let mut mounted_assets = HashSet::new();
 
-        // 1. Immutable content-addressed assets
-        let client_path = self.assets.client_js_path;
-        let client_bytes = self.assets.client_js;
-        let style_path = self.assets.style_css_path;
-        let style_bytes = self.assets.style_css;
-
-        router = router.route(
-            client_path,
-            get(move || async move {
-                (
-                    [
-                        (CONTENT_TYPE, "text/javascript; charset=utf-8"),
-                        (CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                    ],
-                    client_bytes,
-                )
-            }),
-        );
-        router = router.route(
-            style_path,
-            get(move || async move {
-                (
-                    [
-                        (CONTENT_TYPE, "text/css; charset=utf-8"),
-                        (CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                    ],
-                    style_bytes,
-                )
-            }),
-        );
+        // 1. Immutable content-addressed assets (current + retained prior releases)
+        for asset_set in std::iter::once(&self.assets).chain(self.retained_assets.iter()) {
+            if mounted_assets.insert(asset_set.client_js_path) {
+                let bytes = asset_set.client_js;
+                router = router.route(
+                    asset_set.client_js_path,
+                    get(move || async move {
+                        (
+                            [
+                                (CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                                (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                            ],
+                            bytes,
+                        )
+                    }),
+                );
+            }
+            if mounted_assets.insert(asset_set.style_css_path) {
+                let bytes = asset_set.style_css;
+                router = router.route(
+                    asset_set.style_css_path,
+                    get(move || async move {
+                        (
+                            [
+                                (CONTENT_TYPE, "text/css; charset=utf-8"),
+                                (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                            ],
+                            bytes,
+                        )
+                    }),
+                );
+            }
+        }
 
         // 2. SSE revalidation stream
         router = router.route(REVALIDATION_PATH, get(revalidation_handler));
@@ -416,14 +547,14 @@ impl App {
 
         // 7. Static HTML fast-path middleware (GET/HEAD, no query, not soft-nav)
         let site_for_mw = site.clone();
-        let router = router
-            .with_state(site)
-            .layer(axum::middleware::from_fn(move |req: Request<Body>, next: axum::middleware::Next| {
+        let router = router.with_state(site).layer(axum::middleware::from_fn(
+            move |mut req: Request<Body>, next: axum::middleware::Next| {
                 let site = site_for_mw.clone();
                 async move {
+                    req.extensions_mut().insert(site.clone());
                     let method = req.method();
-                    let is_get_or_head = method == axum::http::Method::GET
-                        || method == axum::http::Method::HEAD;
+                    let is_get_or_head =
+                        method == axum::http::Method::GET || method == axum::http::Method::HEAD;
                     let has_query = req.uri().query().is_some();
                     let is_soft_nav = req
                         .headers()
@@ -432,31 +563,90 @@ impl App {
                         .is_some_and(|v| v.contains(PAGE_JSON_MEDIA_TYPE));
 
                     if is_get_or_head && !has_query && !is_soft_nav {
-                        if let Some(html) = site.inner.static_html.lookup(req.uri().path()) {
-                            let mut resp = (
-                                StatusCode::OK,
-                                [
-                                    (CONTENT_TYPE, "text/html; charset=utf-8"),
-                                    (CACHE_CONTROL, "public, max-age=0, must-revalidate"),
-                                    (VARY, "Accept"),
-                                ],
-                                if method == axum::http::Method::HEAD {
-                                    &[][..]
-                                } else {
-                                    html
-                                },
-                            )
-                                .into_response();
-                            resp.headers_mut()
-                                .insert("x-sverust-static", HeaderValue::from_static("HIT"));
-                            return resp;
+                        let path = req.uri().path();
+                        if let Some(html) = site.inner.static_html.lookup(path) {
+                            return static_hit_response(method, html.to_vec());
+                        }
+                        if let Some(dir) = &site.inner.static_dir
+                            && let Some(html) = dir.read(path).await
+                        {
+                            return static_hit_response(method, html);
                         }
                     }
                     next.run(req).await
                 }
-            }));
+            },
+        ));
 
         Ok(router)
+    }
+
+    async fn render_static_entries(
+        self,
+        public_url: &Url,
+        paths: &[String],
+        out_dir: &Path,
+        explicit: &HashSet<String>,
+    ) -> io::Result<(String, Vec<(String, String)>)> {
+        validate_public_url(public_url)?;
+        let build_id = self.effective_build_id();
+        std::fs::create_dir_all(out_dir)?;
+
+        let router = self
+            .static_html_enabled(false)
+            .try_into_router(public_url.clone())?;
+
+        let mut generated = Vec::new();
+        for path in paths {
+            let req = Request::builder()
+                .method("GET")
+                .uri(path)
+                .header(ACCEPT, "text/html")
+                .body(Body::empty())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            let resp = router.clone().oneshot(req).await.unwrap();
+            let status = resp.status();
+
+            if status.is_redirection() && !explicit.contains(path) {
+                continue;
+            }
+            if status != StatusCode::OK {
+                return Err(io::Error::other(format!(
+                    "static HTML build failed for `{path}`: expected 200, got {status}"
+                )));
+            }
+            if resp.headers().contains_key(SET_COOKIE) {
+                return Err(io::Error::other(format!(
+                    "static HTML build rejected `{path}`: Set-Cookie header present"
+                )));
+            }
+            if let Some(cc) = resp.headers().get(CACHE_CONTROL).and_then(|v| v.to_str().ok())
+                && cc.to_ascii_lowercase().contains("no-store")
+            {
+                return Err(io::Error::other(format!(
+                    "static HTML build rejected `{path}`: Cache-Control contains no-store"
+                )));
+            }
+            if let Some(vary) = resp.headers().get(VARY).and_then(|v| v.to_str().ok()) {
+                for part in vary.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+                    if !part.is_empty() && part != "accept" {
+                        return Err(io::Error::other(format!(
+                            "static HTML build rejected `{path}`: unsupported Vary header `{part}`"
+                        )));
+                    }
+                }
+            }
+
+            let body_bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+                .await
+                .map_err(io::Error::other)?;
+            let hex = sha256_hex(path.as_bytes());
+            let file_name = format!("{hex}.html");
+            write_atomic(out_dir.join(&file_name), &body_bytes)?;
+            generated.push((path.clone(), file_name));
+        }
+
+        Ok((build_id, generated))
     }
 
     /// Generate build-time static HTML files and write `dist/static-html.rs`.
@@ -468,73 +658,20 @@ impl App {
         let public_url = Url::parse(&public_url_str)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
-        let paths = self.static_paths();
-        let build_id = self.assets.build_id;
         let out_dir = PathBuf::from("dist/static");
         let _ = std::fs::remove_dir_all(&out_dir);
         std::fs::create_dir_all(&out_dir)?;
 
+        let paths = self.static_paths();
         let explicit: HashSet<String> = self.static_paths_override.iter().cloned().collect();
         let enabled = self.static_html_enabled;
-        let router = self.static_html_enabled(false).try_into_router(public_url.clone())?;
 
-        let mut generated = Vec::new();
-        if enabled {
-            for path in paths {
-                let req = Request::builder()
-                    .method("GET")
-                    .uri(&path)
-                    .header(ACCEPT, "text/html")
-                    .body(Body::empty())
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                let resp = router.clone().oneshot(req).await.unwrap();
-                let status = resp.status();
-
-                if status.is_redirection() && !explicit.contains(&path) {
-                    continue;
-                }
-                if status != StatusCode::OK {
-                    return Err(io::Error::other(format!(
-                        "static HTML build failed for `{path}`: expected 200, got {status}"
-                    )));
-                }
-                if resp.headers().contains_key(SET_COOKIE) {
-                    return Err(io::Error::other(format!(
-                        "static HTML build rejected `{path}`: Set-Cookie header present"
-                    )));
-                }
-                if let Some(cc) = resp.headers().get(CACHE_CONTROL).and_then(|v| v.to_str().ok())
-                    && cc.to_ascii_lowercase().contains("no-store")
-                {
-                    return Err(io::Error::other(format!(
-                        "static HTML build rejected `{path}`: Cache-Control contains no-store"
-                    )));
-                }
-                if let Some(vary) = resp.headers().get(VARY).and_then(|v| v.to_str().ok()) {
-                    for part in vary.split(',').map(|s| s.trim().to_ascii_lowercase()) {
-                        if !part.is_empty() && part != "accept" {
-                            return Err(io::Error::other(format!(
-                                "static HTML build rejected `{path}`: unsupported Vary header `{part}`"
-                            )));
-                        }
-                    }
-                }
-
-                let body_bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
-                    .await
-                    .map_err(io::Error::other)?;
-                let mut hasher = Sha256::new();
-                hasher.update(path.as_bytes());
-                let digest = hasher.finalize();
-                let hex = digest
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                let file_name = format!("{hex}.html");
-                std::fs::write(out_dir.join(&file_name), &body_bytes)?;
-                generated.push((path, file_name));
-            }
-        }
+        let (build_id, generated) = if enabled {
+            self.render_static_entries(&public_url, &paths, &out_dir, &explicit)
+                .await?
+        } else {
+            (self.effective_build_id(), Vec::new())
+        };
 
         let mut rs = String::new();
         rs.push_str("// @generated by `sverust --sverust-build-html`\n");
@@ -556,7 +693,7 @@ impl App {
         rs.push_str("}\n");
 
         std::fs::create_dir_all("dist")?;
-        std::fs::write("dist/static-html.rs", rs)?;
+        write_atomic(PathBuf::from("dist/static-html.rs"), rs.as_bytes())?;
         println!(
             "[sverust] Generated {} static HTML document(s) into dist/static/",
             generated.len()
@@ -564,71 +701,249 @@ impl App {
         Ok(())
     }
 
-    /// Start the built-in multi-threaded Tokio server (handles `--sverust-build-html` automatically).
+    /// Render the given concrete paths into an external directory with an atomic `manifest.json`.
+    ///
+    /// Pass the same directory to `App::with_static_dir` (or `SVERUST_STATIC_DIR`) at runtime.
+    pub async fn prerender(
+        self,
+        public_url: Url,
+        paths: Vec<String>,
+        directory: impl Into<PathBuf>,
+    ) -> io::Result<()> {
+        let dir = directory.into();
+        let explicit: HashSet<String> = paths.iter().cloned().collect();
+        let (build_id, generated) = self
+            .render_static_entries(&public_url, &paths, &dir, &explicit)
+            .await?;
+
+        let files: BTreeMap<String, String> = generated.into_iter().collect();
+        let manifest = StaticDirManifest {
+            build_id,
+            public_url: public_url.as_str().trim_end_matches('/').to_string(),
+            files,
+        };
+        let manifest_json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| io::Error::other(format!("failed to serialize manifest.json: {e}")))?;
+        write_atomic(dir.join("manifest.json"), &manifest_json)?;
+        Ok(())
+    }
+
+    /// Start the built-in multi-threaded Tokio server (handles `--sverust-build-html` / `--sverust-prerender`).
     pub fn serve(self) -> io::Result<()> {
         let default_addr = self.default_addr.clone();
         self.serve_at(&default_addr)
     }
 
     pub fn serve_at(self, default_address: &str) -> io::Result<()> {
+        let shutdown = async move {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        self.serve_with_shutdown(default_address, shutdown)
+    }
+
+    /// Run on a private multi-threaded Tokio runtime (`SSR_STACK_SIZE`) with caller-owned shutdown.
+    /// Does not register process signal handlers.
+    pub fn serve_with_shutdown<F>(self, default_address: &str, shutdown: F) -> io::Result<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_stack_size(SSR_STACK_SIZE)
             .build()?;
-
-        rt.block_on(async move {
-            if Self::is_static_build() {
-                return self.run_static_build().await;
-            }
-            let addr_str =
-                std::env::var("SVERUST_ADDR").unwrap_or_else(|_| default_address.to_string());
-            let addr: SocketAddr = addr_str.parse().map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid bind address `{addr_str}`: {e}"),
-                )
-            })?;
-            let public_url_str = match std::env::var("SVERUST_PUBLIC_URL") {
-                Ok(v) => v,
-                Err(_) => {
-                    if addr.ip().is_unspecified() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "SVERUST_PUBLIC_URL is required when binding to 0.0.0.0 or [::]",
-                        ));
-                    }
-                    format!("http://{addr}")
-                }
-            };
-            let public_url = Url::parse(&public_url_str)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-
-            let revalidator = self.revalidator();
-            let shutdown_timeout = self.shutdown_timeout;
-            let static_active = self.static_html_enabled
-                && !self.static_html.entries.is_empty()
-                && std::env::var("SVERUST_STATIC_HTML").as_deref() != Ok("0");
-            let static_count = self.static_html.entries.len();
-            let boa_workers = self.boa_workers;
-
-            let router = self.try_into_router(public_url.clone())?;
-            let listener = tokio::net::TcpListener::bind(addr).await?;
-            println!(
-                "[sverust] Listening on http://{addr} (public={public_url}, boa_workers={boa_workers}, static_html={})",
-                if static_active { static_count } else { 0 }
-            );
-
-            let shutdown = async move {
-                let _ = tokio::signal::ctrl_c().await;
-                eprintln!("[sverust] Shutting down (timeout {shutdown_timeout:?})...");
-                revalidator.close_streams();
-            };
-
-            axum::serve(listener, router)
-                .with_graceful_shutdown(shutdown)
-                .await
-        })
+        let addr_str =
+            std::env::var("SVERUST_ADDR").unwrap_or_else(|_| default_address.to_string());
+        rt.block_on(self.serve_async_with_shutdown(&addr_str, shutdown))
     }
+
+    /// Serve inside an existing Tokio runtime (including `current_thread`) with graceful drain.
+    ///
+    /// When embedding inside a custom Tokio runtime, configure worker threads with
+    /// `.thread_stack_size(sverust::SSR_STACK_SIZE)`.
+    pub async fn serve_async_with_shutdown<F>(self, address: &str, shutdown: F) -> io::Result<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(dir) = prerender_arg() {
+            let allow_fallback = address
+                .parse::<SocketAddr>()
+                .map(|a| !a.ip().is_unspecified())
+                .unwrap_or(true);
+            let public_url = resolve_public_url(address, allow_fallback)?;
+            let paths = self.static_paths();
+            return self.prerender(public_url, paths, dir).await;
+        }
+        if std::env::args().any(|a| a == "--sverust-build-html") {
+            return self.run_static_build().await;
+        }
+
+        let addr: SocketAddr = address.parse().map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid bind address `{address}`: {e}"),
+            )
+        })?;
+        let public_url = resolve_public_url(&addr.to_string(), !addr.ip().is_unspecified())?;
+
+        let revalidator = self.revalidator();
+        let shutdown_timeout = self.shutdown_timeout;
+        let boa_workers = self.boa_workers;
+        let build_id = self.effective_build_id();
+        let bypass_static = std::env::var("SVERUST_STATIC_HTML").as_deref() == Ok("0");
+        let embedded_count = if !bypass_static
+            && self.static_html_enabled
+            && self.static_html.build_id == build_id
+            && self.static_html.public_url.trim_end_matches('/')
+                == public_url.as_str().trim_end_matches('/')
+        {
+            self.static_html.entries.len()
+        } else {
+            0
+        };
+        let dir_count = if !bypass_static && self.static_html_enabled {
+            self.static_dir
+                .as_deref()
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("SVERUST_STATIC_DIR").map(PathBuf::from))
+                .and_then(|d| StaticDir::load(&d, &build_id, public_url.as_str()))
+                .map(|sd| sd.count())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let router = self.try_into_router(public_url.clone())?;
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let bound_addr = listener.local_addr()?;
+        println!(
+            "[sverust] Listening on http://{bound_addr} (public={public_url}, boa_workers={boa_workers}, static_html={})",
+            embedded_count + dir_count
+        );
+
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let graceful = async move {
+            shutdown.await;
+            eprintln!("[sverust] Shutting down (timeout {shutdown_timeout:?})...");
+            revalidator.close_streams();
+            let _ = done_tx.send(());
+        };
+
+        let server = std::future::IntoFuture::into_future(
+            axum::serve(listener, router).with_graceful_shutdown(graceful),
+        );
+        tokio::pin!(server);
+
+        tokio::select! {
+            res = &mut server => res,
+            _ = done_rx => {
+                match tokio::time::timeout(shutdown_timeout, &mut server).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        eprintln!("[sverust] Shutdown timeout ({shutdown_timeout:?}) expired.");
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn static_hit_response(method: &axum::http::Method, html: Vec<u8>) -> Response {
+    let body = if method == axum::http::Method::HEAD {
+        Vec::new()
+    } else {
+        html
+    };
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "text/html; charset=utf-8"),
+            (CACHE_CONTROL, "public, max-age=0, must-revalidate"),
+            (VARY, "Accept"),
+        ],
+        body,
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert("x-sverust-static", HeaderValue::from_static("HIT"));
+    resp
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn compute_build_id(asset_build_id: &str, schema_version: Option<&str>) -> String {
+    match schema_version {
+        Some(v) if !v.is_empty() => {
+            let suffix = &sha256_hex(v.as_bytes())[..8];
+            format!("{asset_build_id}-{suffix}")
+        }
+        _ => asset_build_id.to_string(),
+    }
+}
+
+fn write_atomic(path: PathBuf, bytes: &[u8]) -> io::Result<()> {
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("out");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{pid}-{seq}"));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        use std::io::Write;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn prerender_arg() -> Option<PathBuf> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--sverust-prerender" {
+            return args.next().map(PathBuf::from);
+        }
+        if let Some(rest) = arg.strip_prefix("--sverust-prerender=") {
+            return Some(PathBuf::from(rest));
+        }
+    }
+    None
+}
+
+fn resolve_public_url(address: &str, allow_addr_fallback: bool) -> io::Result<Url> {
+    let raw = match std::env::var("SVERUST_PUBLIC_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            if !allow_addr_fallback {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SVERUST_PUBLIC_URL is required when binding to 0.0.0.0 or [::]",
+                ));
+            }
+            format!("http://{address}")
+        }
+    };
+    let url = Url::parse(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    validate_public_url(&url)?;
+    Ok(url)
 }
 
 fn validate_public_url(url: &Url) -> io::Result<()> {
@@ -649,6 +964,58 @@ fn validate_public_url(url: &Url) -> io::Result<()> {
             io::ErrorKind::InvalidInput,
             "public_url must have a concrete non-unspecified host",
         ));
+    }
+    Ok(())
+}
+
+fn route_shape_and_params(route: &str) -> (String, Vec<String>) {
+    let mut shape_parts = Vec::new();
+    let mut params = Vec::new();
+    for seg in route.split('/').filter(|s| !s.is_empty()) {
+        if let Some(inner) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            if let Some(rest) = inner.strip_prefix('*') {
+                shape_parts.push("{*}".to_string());
+                params.push(rest.to_string());
+            } else {
+                shape_parts.push("{}".to_string());
+                params.push(inner.to_string());
+            }
+        } else {
+            shape_parts.push(seg.to_string());
+        }
+    }
+    (format!("/{}", shape_parts.join("/")), params)
+}
+
+fn check_param_name_collisions(
+    pages: &[(String, MethodRouter<Site>)],
+    apis: &[(String, MethodRouter<Site>)],
+    redirects: &[RedirectRule],
+) -> io::Result<()> {
+    let mut seen: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let all_routes = pages
+        .iter()
+        .map(|(r, _)| r.as_str())
+        .chain(apis.iter().map(|(r, _)| r.as_str()))
+        .chain(redirects.iter().map(|r| r.source.as_str()));
+
+    for route in all_routes {
+        let (shape, params) = route_shape_and_params(route);
+        if params.is_empty() {
+            continue;
+        }
+        if let Some((prev_route, prev_params)) = seen.get(&shape) {
+            if prev_params != &params {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "conflicting route parameter names between `{prev_route}` and `{route}`"
+                    ),
+                ));
+            }
+        } else {
+            seen.insert(shape, (route.to_string(), params));
+        }
     }
     Ok(())
 }

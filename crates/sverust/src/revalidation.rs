@@ -1,11 +1,13 @@
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use thiserror::Error;
 use tokio::sync::broadcast;
-use tokio_stream::StreamExt;
+use tokio_stream::Stream;
 use tokio_stream::wrappers::BroadcastStream;
 
 #[derive(Debug, Error)]
@@ -16,6 +18,7 @@ pub struct InvalidRevalidationPath(pub String);
 pub(crate) enum RevalidationMsg {
     Path { cursor: u64, path: String },
     Reset { cursor: u64 },
+    Close,
 }
 
 /// Cloneable handle for broadcasting on-demand client cache invalidations over SSE.
@@ -30,6 +33,52 @@ struct RevalidatorInner {
     closed: AtomicBool,
     active_streams: AtomicUsize,
     stream_limit: usize,
+}
+
+struct StreamGuard(Arc<RevalidatorInner>);
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.0.active_streams.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct RevalidationStream {
+    initial: Option<Event>,
+    rx: BroadcastStream<RevalidationMsg>,
+    _guard: StreamGuard,
+}
+
+impl Stream for RevalidationStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(ev) = self.initial.take() {
+            return Poll::Ready(Some(Ok(ev)));
+        }
+        if self._guard.0.closed.load(Ordering::Acquire) {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut self.rx).poll_next(cx) {
+            Poll::Ready(Some(Ok(RevalidationMsg::Path { cursor, path }))) => Poll::Ready(Some(Ok(
+                Event::default()
+                    .event("revalidate")
+                    .id(cursor.to_string())
+                    .data(path),
+            ))),
+            Poll::Ready(Some(Ok(RevalidationMsg::Reset { cursor }))) => Poll::Ready(Some(Ok(
+                Event::default()
+                    .event("reset")
+                    .id(cursor.to_string())
+                    .data("all"),
+            ))),
+            Poll::Ready(Some(Ok(RevalidationMsg::Close))) | Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Err(_))) => {
+                Poll::Ready(Some(Ok(Event::default().event("reset").data("lagged"))))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 impl Revalidator {
@@ -66,8 +115,10 @@ impl Revalidator {
         let _ = self.inner.tx.send(RevalidationMsg::Reset { cursor });
     }
 
+    /// Close all active SSE streams and return 204 No Content for subsequent subscriptions.
     pub fn close_streams(&self) {
         self.inner.closed.store(true, Ordering::Release);
+        let _ = self.inner.tx.send(RevalidationMsg::Close);
     }
 
     pub(crate) fn sse_response(&self, since: u64) -> Response {
@@ -82,48 +133,31 @@ impl Revalidator {
 
         let current_cursor = self.inner.cursor.load(Ordering::Acquire);
         let needs_reset = since > 0 && since < current_cursor;
-        let rx = self.inner.tx.subscribe();
-        let inner = Arc::clone(&self.inner);
+        let rx = BroadcastStream::new(self.inner.tx.subscribe());
+        let guard = StreamGuard(Arc::clone(&self.inner));
 
-        struct StreamGuard(Arc<RevalidatorInner>);
-        impl Drop for StreamGuard {
-            fn drop(&mut self) {
-                self.0.active_streams.fetch_sub(1, Ordering::AcqRel);
-            }
+        // Re-check after subscribing so close_streams() racing with subscription cannot hang.
+        if guard.0.closed.load(Ordering::Acquire) {
+            return axum::http::StatusCode::NO_CONTENT.into_response();
         }
 
-        let guard = Arc::new(StreamGuard(inner));
-        let live = BroadcastStream::new(rx).filter_map(move |item| {
-            let _keep_alive = &guard;
-            match item {
-                Ok(RevalidationMsg::Path { cursor, path }) => Some(Ok::<Event, Infallible>(
-                    Event::default()
-                        .event("revalidate")
-                        .id(cursor.to_string())
-                        .data(path),
-                )),
-                Ok(RevalidationMsg::Reset { cursor }) => Some(Ok(Event::default()
-                    .event("reset")
-                    .id(cursor.to_string())
-                    .data("all"))),
-                Err(_) => Some(Ok(Event::default().event("reset").data("lagged"))),
-            }
-        });
-
-        let stream = tokio_stream::iter(if needs_reset {
-            vec![Ok::<Event, Infallible>(
+        let initial = if needs_reset {
+            Some(
                 Event::default()
                     .event("reset")
                     .id(current_cursor.to_string())
                     .data("stale"),
-            )]
+            )
         } else {
-            vec![]
-        })
-        .chain(live);
+            None
+        };
 
-        Sse::new(stream)
-            .keep_alive(KeepAlive::default())
-            .into_response()
+        Sse::new(RevalidationStream {
+            initial,
+            rx,
+            _guard: guard,
+        })
+        .keep_alive(KeepAlive::default())
+        .into_response()
     }
 }

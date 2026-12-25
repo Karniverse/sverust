@@ -4,8 +4,10 @@ mod discovery;
 mod template;
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
+use std::time::{Duration, SystemTime};
 
 #[derive(Deserialize)]
 struct CargoManifest {
@@ -25,7 +27,7 @@ fn read_bin_name(root: &Path) -> Result<String, String> {
     Ok(parsed.package.name)
 }
 
-fn find_built_binary(root: &Path, bin_name: &str) -> Result<PathBuf, String> {
+fn find_built_binary(root: &Path, bin_name: &str, profile: &str) -> Result<PathBuf, String> {
     let exe_name = if cfg!(windows) {
         format!("{bin_name}.exe")
     } else {
@@ -42,17 +44,27 @@ fn find_built_binary(root: &Path, bin_name: &str) -> Result<PathBuf, String> {
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         && let Some(target_dir) = val.get("target_directory").and_then(|v| v.as_str())
     {
-        let p = PathBuf::from(target_dir).join("release").join(&exe_name);
+        let p = PathBuf::from(target_dir).join(profile).join(&exe_name);
         if p.is_file() {
             return Ok(p);
         }
     }
 
-    let fallback = root.join("target").join("release").join(&exe_name);
+    let fallback = root.join("target").join(profile).join(&exe_name);
     if fallback.is_file() {
         return Ok(fallback);
     }
-    Err(format!("could not locate built release binary `{exe_name}`"))
+    Err(format!("could not locate built {profile} binary `{exe_name}`"))
+}
+
+fn local_bin(root: &Path, name: &str) -> Option<PathBuf> {
+    let bin_dir = root.join("node_modules").join(".bin");
+    let candidates = if cfg!(windows) {
+        vec![bin_dir.join(format!("{name}.cmd")), bin_dir.join(name)]
+    } else {
+        vec![bin_dir.join(name)]
+    };
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn check_tool(name: &str, arg: &str) -> Result<String, String> {
@@ -94,6 +106,15 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
     }
     println!("  [OK] node_modules/svelte and node_modules/esbuild present");
 
+    let svelte_check = local_bin(root, "svelte-check").is_some();
+    let tsc = local_bin(root, "tsc").is_some();
+    println!(
+        "  [{}] optional type checks (svelte-check={}, tsc={})",
+        if svelte_check || tsc { "OK" } else { "--" },
+        svelte_check,
+        tsc
+    );
+
     let manifest = discovery::discover(root)?;
     println!(
         "  [OK] Discovered {} route(s), not-found={}",
@@ -112,7 +133,108 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_dev(root: &Path) -> Result<(), String> {
+fn cmd_check(root: &Path) -> Result<(), String> {
+    let _cfg = config::Config::load(root)?;
+    let _manifest = discovery::discover(root)?;
+    let has_tsconfig = root.join("tsconfig.json").is_file();
+
+    let svelte_check = local_bin(root, "svelte-check");
+    let tsc = local_bin(root, "tsc");
+    if svelte_check.is_none() && tsc.is_none() {
+        return Err(
+            "no JS/Svelte checker installed; install `svelte-check` and/or `typescript` as devDependencies (`npm install -D svelte-check typescript`)"
+                .into(),
+        );
+    }
+
+    let mut ran_any = false;
+    if let Some(bin) = svelte_check {
+        ran_any = true;
+        let mut cmd = Command::new(&bin);
+        cmd.current_dir(root);
+        if has_tsconfig {
+            cmd.args(["--tsconfig", "./tsconfig.json"]);
+        }
+        println!("[sverust] Running svelte-check...");
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to run `{}`: {e}", bin.display()))?;
+        if !status.success() {
+            return Err(format!("`svelte-check` exited with {status}"));
+        }
+    }
+
+    if let Some(bin) = tsc {
+        if has_tsconfig {
+            ran_any = true;
+            println!("[sverust] Running tsc --noEmit...");
+            let status = Command::new(&bin)
+                .args(["--noEmit", "--pretty", "false", "-p", "tsconfig.json"])
+                .current_dir(root)
+                .status()
+                .map_err(|e| format!("failed to run `{}`: {e}", bin.display()))?;
+            if !status.success() {
+                return Err(format!("`tsc` exited with {status}"));
+            }
+        } else {
+            println!("[sverust] Skipping `tsc` (no `tsconfig.json` found).");
+        }
+    }
+
+    if !ran_any {
+        return Err("nothing to run: add `tsconfig.json` or install `svelte-check`".into());
+    }
+    println!("[sverust] Check passed.");
+    Ok(())
+}
+
+type WatchSnapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
+
+fn walk_snapshot(dir: &Path, out: &mut WatchSnapshot) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str == "target" || name_str == "dist" || name_str == "node_modules" {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                walk_snapshot(&path, out);
+            } else if meta.is_file() {
+                out.insert(path, (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+}
+
+fn take_snapshot(root: &Path) -> WatchSnapshot {
+    let mut snap = WatchSnapshot::new();
+    for dir_name in ["app", "src"] {
+        walk_snapshot(&root.join(dir_name), &mut snap);
+    }
+    for file_name in ["Cargo.toml", ".sverust.config", "package.json"] {
+        let p = root.join(file_name);
+        if let Ok(meta) = std::fs::metadata(&p)
+            && meta.is_file()
+        {
+            snap.insert(p, (meta.len(), meta.modified().ok()));
+        }
+    }
+    snap
+}
+
+fn stop_child(child: &mut Option<Child>) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+fn build_and_spawn_dev(root: &Path, bin_name: &str) -> Result<Child, String> {
     let cfg = config::Config::load(root)?;
     let manifest = discovery::discover(root)?;
     bundler::write_empty_static_html_rs(root)?;
@@ -120,14 +242,85 @@ fn cmd_dev(root: &Path) -> Result<(), String> {
     println!("[sverust] dev bundle ready (build_id={build_id})");
 
     let status = Command::new("cargo")
-        .arg("run")
+        .arg("build")
         .current_dir(root)
         .status()
-        .map_err(|e| format!("failed to run `cargo run`: {e}"))?;
+        .map_err(|e| format!("failed to run `cargo build`: {e}"))?;
     if !status.success() {
-        return Err(format!("`cargo run` exited with {status}"));
+        return Err(format!("`cargo build` exited with {status}"));
     }
-    Ok(())
+
+    let bin_path = find_built_binary(root, bin_name, "debug")?;
+    Command::new(&bin_path)
+        .current_dir(root)
+        .spawn()
+        .map_err(|e| format!("failed to start `{}`: {e}", bin_path.display()))
+}
+
+fn cmd_dev(root: &Path, watch: bool) -> Result<(), String> {
+    let bin_name = read_bin_name(root)?;
+
+    if !watch {
+        let mut child = build_and_spawn_dev(root, &bin_name)?;
+        let status = child
+            .wait()
+            .map_err(|e| format!("failed waiting for dev server: {e}"))?;
+        if !status.success() {
+            return Err(format!("dev server exited with {status}"));
+        }
+        return Ok(());
+    }
+
+    let mut snap = take_snapshot(root);
+    let mut child: Option<Child> = match build_and_spawn_dev(root, &bin_name) {
+        Ok(c) => Some(c),
+        Err(err) => {
+            eprintln!("[sverust] Initial build failed: {err}");
+            eprintln!("[sverust] Watching for changes to retry...");
+            None
+        }
+    };
+
+    let mut announced_exit = false;
+    println!("[sverust] Watching app/, src/, Cargo.toml, .sverust.config, package.json (Ctrl+C to stop)...");
+
+    loop {
+        std::thread::sleep(Duration::from_millis(350));
+
+        if let Some(c) = child.as_mut() {
+            match c.try_wait() {
+                Ok(Some(status)) => {
+                    if !announced_exit {
+                        eprintln!("[sverust] Dev server exited ({status}). Waiting for file changes...");
+                        announced_exit = true;
+                    }
+                    child = None;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("[sverust] Failed to poll dev server: {e}");
+                    child = None;
+                }
+            }
+        }
+
+        let next = take_snapshot(root);
+        if next != snap {
+            // Short debounce so editor multi-file writes settle before rebuilding.
+            std::thread::sleep(Duration::from_millis(200));
+            snap = take_snapshot(root);
+            println!("[sverust] Change detected — rebuilding and restarting...");
+            stop_child(&mut child);
+            announced_exit = false;
+            match build_and_spawn_dev(root, &bin_name) {
+                Ok(c) => child = Some(c),
+                Err(err) => {
+                    eprintln!("[sverust] Rebuild failed: {err}");
+                    eprintln!("[sverust] Watching for next change...");
+                }
+            }
+        }
+    }
 }
 
 fn cmd_build(root: &Path) -> Result<(), String> {
@@ -151,14 +344,17 @@ fn cmd_build(root: &Path) -> Result<(), String> {
 
     if cfg.static_html {
         // Phase 2: execute binary to render static HTML into dist/static/ + dist/static-html.rs
-        let bin_path = find_built_binary(root, &bin_name)?;
+        let bin_path = find_built_binary(root, &bin_name, "release")?;
         let status = Command::new(&bin_path)
             .arg("--sverust-build-html")
             .current_dir(root)
             .status()
             .map_err(|e| format!("static HTML generation failed: {e}"))?;
         if !status.success() {
-            return Err(format!("`{} --sverust-build-html` exited with {status}", bin_path.display()));
+            return Err(format!(
+                "`{} --sverust-build-html` exited with {status}",
+                bin_path.display()
+            ));
         }
 
         // Phase 3: recompile release binary so generated static HTML is embedded via include_bytes!
@@ -203,8 +399,9 @@ fn main() -> ExitCode {
             let name = args.get(1).map(String::as_str).unwrap_or("my-app");
             template::scaffold(name)
         }
-        Some("dev") => cmd_dev(&root),
+        Some("dev") => cmd_dev(&root, !args.iter().any(|a| a == "--no-watch")),
         Some("build") => cmd_build(&root),
+        Some("check") => cmd_check(&root),
         Some("doctor") => cmd_doctor(&root),
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
         Some("help") | Some("-h") | Some("--help") | None => {
@@ -212,8 +409,9 @@ fn main() -> ExitCode {
             println!();
             println!("Commands:");
             println!("  new [name]         Scaffold a new Sverust application");
-            println!("  dev                Bundle Svelte 5 assets and run `cargo run`");
+            println!("  dev [--no-watch]   Bundle Svelte 5 assets, run debug server, and auto-restart on edits");
             println!("  build              Bundle, generate static HTML, and compile release binary");
+            println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, config, dependencies, and routes");
             Ok(())

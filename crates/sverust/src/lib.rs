@@ -10,12 +10,12 @@ mod renderer;
 mod revalidation;
 
 pub use app::{App, Site};
-pub use assets::{Assets, PageAsset, StaticHtmlBundle, StaticHtmlEntry};
+pub use assets::{Assets, PageAsset, StaticDirManifest, StaticHtmlBundle, StaticHtmlEntry};
 pub use config::{Config, ConfigError, I18nConfig, ServerConfig};
 pub use metadata::Metadata;
 pub use page::Page;
 pub use redirect::{InvalidRedirect, RedirectKind};
-pub use renderer::{SsrError, SsrOutput, SsrRequest, SsrWorkerPool};
+pub use renderer::{SsrError, SsrMeta, SsrOutput, SsrRequest, SsrWorkerPool, render};
 pub use revalidation::{InvalidRevalidationPath, Revalidator};
 
 /// Recommended worker thread stack size (8 MiB) for JS parsing and SSR evaluation.

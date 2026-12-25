@@ -8,6 +8,7 @@ use crate::REVALIDATION_PATH;
 
 pub struct DocumentInput<'a> {
     pub assets: &'a Assets,
+    pub build_id: &'a str,
     pub public_url: &'a Url,
     pub id: &'a str,
     pub route: &'a str,
@@ -172,7 +173,7 @@ pub fn render_html_document(input: &DocumentInput<'_>) -> String {
 
     if !input.server_only {
         let bootstrap = ClientBootstrap {
-            build_id: input.assets.build_id,
+            build_id: input.build_id,
             id: input.id,
             path: input.path,
             lang: input.lang,
@@ -202,7 +203,7 @@ pub fn render_soft_nav_json<'a>(input: &'a DocumentInput<'a>) -> SoftNavPayload<
     };
 
     SoftNavPayload {
-        build_id: input.assets.build_id,
+        build_id: input.build_id,
         id: input.id,
         route: input.route,
         path: input.path,

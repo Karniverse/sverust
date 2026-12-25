@@ -179,3 +179,52 @@ pub fn discover(root: &Path) -> Result<AppManifest, String> {
         not_found_layouts_rel,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_segments_and_rejects_catch_all() {
+        assert_eq!(
+            segments_to_route_and_id(&[]).unwrap(),
+            ("/".to_string(), "home".to_string())
+        );
+        assert_eq!(
+            segments_to_route_and_id(&["items".into(), "[slug]".into()]).unwrap(),
+            ("/items/{slug}".to_string(), "items__p_slug".to_string())
+        );
+        assert!(segments_to_route_and_id(&["[...rest]".into()])
+            .unwrap_err()
+            .contains("catch-all"));
+        assert!(segments_to_route_and_id(&["[123bad]".into()]).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_style_and_discovers_routes() {
+        let base = std::env::temp_dir().join(format!(
+            "sverust-discovery-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("app/blog/[slug]")).unwrap();
+        std::fs::write(base.join("app/page.svelte"), "<h1>hi</h1>").unwrap();
+        assert!(discover(&base).unwrap_err().contains("style.css"));
+
+        std::fs::write(base.join("app/style.css"), "").unwrap();
+        std::fs::write(base.join("app/layout.svelte"), "<slot />").unwrap();
+        std::fs::write(base.join("app/not-found.svelte"), "<h1>404</h1>").unwrap();
+        std::fs::write(base.join("app/blog/[slug]/page.svelte"), "<h1>post</h1>").unwrap();
+        std::fs::write(base.join("app/blog/[slug]/page.rs"), "").unwrap();
+
+        let manifest = discover(&base).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(manifest.pages.len(), 2);
+        assert!(manifest.not_found_rel.is_some());
+        let blog = manifest.pages.iter().find(|p| p.route == "/blog/{slug}").unwrap();
+        assert_eq!(blog.id, "blog__p_slug");
+        assert!(blog.loader_rel.is_some());
+        assert_eq!(blog.layouts_rel, vec!["app/layout.svelte"]);
+    }
+}

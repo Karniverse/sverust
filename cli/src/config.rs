@@ -143,3 +143,61 @@ impl Config {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_keys_and_host_with_port() {
+        let err = toml::from_str::<Config>("unknown_key = true\n").unwrap_err();
+        assert!(err.to_string().contains("unknown field"));
+
+        let cfg = toml::from_str::<Config>(
+            r#"
+[server]
+host = "localhost:3000"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().unwrap_err().contains("must not include a port"));
+    }
+
+    #[test]
+    fn validates_ipv6_locales_and_static_paths() {
+        let ok = toml::from_str::<Config>(
+            r#"
+static_html = false
+static_paths = ["/pricing", "/blog/hello"]
+
+[server]
+host = "[::1]"
+port = 4000
+
+[i18n]
+default_locale = "en"
+supported_locales = ["en", "pt-BR", "es-419"]
+"#,
+        )
+        .unwrap();
+        assert!(ok.validate().is_ok());
+        assert_eq!(ok.bind_addr(), "[::1]:4000");
+
+        let bad_locale = toml::from_str::<Config>(
+            r#"
+[i18n]
+supported_locales = ["en_US"]
+"#,
+        )
+        .unwrap();
+        assert!(bad_locale.validate().is_err());
+
+        let bad_static = toml::from_str::<Config>(
+            r#"
+static_paths = ["//evil.example/x"]
+"#,
+        )
+        .unwrap();
+        assert!(bad_static.validate().is_err());
+    }
+}

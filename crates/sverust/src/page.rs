@@ -215,13 +215,6 @@ impl Page {
             return StatusCode::NO_CONTENT.into_response();
         }
 
-        let _permit = match self.site.acquire_page_permit().await {
-            Ok(p) => p,
-            Err(()) => {
-                return (StatusCode::SERVICE_UNAVAILABLE, "Server busy").into_response();
-            }
-        };
-
         let merged_meta = self.site.merged_metadata(&self.route, &metadata);
         let cache_duration = self
             .client_cache
@@ -263,6 +256,7 @@ impl Page {
 
         let doc_input = DocumentInput {
             assets: self.site.assets(),
+            build_id: self.site.build_id(),
             public_url: self.site.public_url(),
             id,
             route: &self.route,
