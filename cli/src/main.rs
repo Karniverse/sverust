@@ -1,6 +1,7 @@
 mod bundler;
 mod config;
 mod discovery;
+mod pack;
 mod pm;
 mod template;
 
@@ -32,7 +33,7 @@ fn find_built_binary(root: &Path, bin_name: &str, profile: &str) -> Result<PathB
     find_built_binary_for_target(root, bin_name, profile, None)
 }
 
-fn find_built_binary_for_target(
+pub(crate) fn find_built_binary_for_target(
     root: &Path,
     bin_name: &str,
     profile: &str,
@@ -90,7 +91,7 @@ fn format_binary_size(path: &Path) -> String {
     }
 }
 
-fn print_final_binary(path: &Path) {
+pub(crate) fn print_final_binary(path: &Path) {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let display = abs
         .to_str()
@@ -676,7 +677,7 @@ fn find_tool_on_path(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn should_use_zigbuild(target_triple: &str) -> bool {
+pub(crate) fn should_use_zigbuild(target_triple: &str) -> bool {
     // Only auto-switch to zigbuild for Linux/non-host targets when both tools exist.
     let has_zig =
         find_tool_on_path(if cfg!(windows) { &["zig.exe", "zig"] } else { &["zig"] }).is_some();
@@ -689,7 +690,7 @@ fn should_use_zigbuild(target_triple: &str) -> bool {
     has_zig && has_zigbuild && target_triple.contains("linux")
 }
 
-fn find_bundled_rust_lld() -> Option<PathBuf> {
+pub(crate) fn find_bundled_rust_lld() -> Option<PathBuf> {
     let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
     if !sysroot_out.status.success() {
         return None;
@@ -855,6 +856,7 @@ fn main() -> ExitCode {
         Some("new") => parse_new_args(&args[1..]).and_then(|opts| cmd_new(&opts)),
         Some("dev") => parse_dev_args(&args[1..]).and_then(|opts| cmd_dev(&root, &opts)),
         Some("build") => parse_build_target(&args[1..]).and_then(|t| cmd_build(&root, t.as_deref())),
+        Some("pack") => pack::parse_pack_args(&args[1..]).and_then(|opts| pack::cmd_pack(&root, &opts)),
         Some("check") => cmd_check(&root),
         Some("doctor") => cmd_doctor(&root),
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
@@ -877,6 +879,10 @@ fn main() -> ExitCode {
             println!("                              --workers <N>, --idle-timeout <SECS>");
             println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
             println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
+            println!("  pack [path] [opts] Pack an existing static Svelte/Vite/SvelteKit build into a");
+            println!("                     zero-JS single binary without modifying the project");
+            println!("                     Options: --dir <DIR>, --name <NAME>, --out <DIR>, --target <T>");
+            println!("                              --no-build, --spa/--no-spa, --host <H>, --port/-p <P>");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");

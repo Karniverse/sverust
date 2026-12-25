@@ -67,6 +67,19 @@ Shorthand: `Metadata::title("...")`, `.description("...")`, `.canonical("...")`,
 - `.revalidate_all()`
 - `.close_streams()`
 
+## Optional Desktop Window (`features = ["desktop"]`)
+
+Off by default so server builds pull zero GUI/WebView dependencies. Uses OS WebView (`wry` + `tao`: WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux) with **zero open network ports** — requests (`http://sverust.localhost/...` / `sverust://localhost/...`) dispatch directly in memory into the Axum router via `wry`'s async custom protocol (`tower::ServiceExt::oneshot`).
+
+- `app.serve_desktop() -> io::Result<()>` — Open default `1024x720` window (build-time `--sverust-build-html` / `--sverust-prerender` flags still delegate to `App::serve()`).
+- `app.serve_desktop_with(DesktopOptions) -> io::Result<()>` — Customize window:
+  - `DesktopOptions::new(title)`
+  - `.size(width, height)` / `.min_size(width, height)`
+  - `.resizable(bool)` / `.maximized(bool)` / `.devtools(bool)`
+  - `.initial_path("/dashboard")`
+
+Note: custom-protocol responses are buffered in memory (up to `64 MiB` per response), and `/_sverust/revalidation` returns `204 No Content` so `EventSource` does not hang or reconnect.
+
 ## `Site` & Helpers
 
 - `Site` accessors: `.assets()`, `.build_id()`, `.public_url()`, `.default_locale()`, `.is_supported_locale()`, `.default_client_cache()`, `.renderer()`, `.revalidator()`.

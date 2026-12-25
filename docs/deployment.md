@@ -23,6 +23,32 @@ cargo sverust build --target x86_64-unknown-linux-musl
 cargo sverust build --target aarch64-unknown-linux-musl
 ```
 
+On Windows, if your app depends on C/assembly crates (e.g. `reqwest` with `rustls-tls` → `ring`), install both tools once (no WSL or Docker needed):
+
+```powershell
+winget install zig.zig          # Note: archive extraction takes 2–5 min with no progress bar
+cargo install cargo-zigbuild
+# Open a new terminal so PATH picks up zig.exe, then check:
+cargo sverust doctor
+```
+
+## Packing Existing Static Svelte / SvelteKit Sites (`cargo sverust pack`)
+
+Turn an existing static Svelte, Vite, or SvelteKit (`@sveltejs/adapter-static`) project into a single zero-JS binary **without modifying a single file in that project** (no Boa JS engine is linked):
+
+```sh
+# Auto-runs npm/bun/pnpm/yarn build, detects build/ or dist/, compiles in a temp workspace
+cargo sverust pack ../my-svelte-site --out ./out
+
+# Skip running build and point directly at an existing output folder
+cargo sverust pack ../my-svelte-site/build --no-build --name my-site --out ./out
+
+# Cross-compile straight to Orange Pi Zero 2W / Linux VPS
+cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
+```
+
+Features baked into the packed binary: `ETag` + `304 Not Modified`, `immutable` caching for `/_app/immutable/*` and `/assets/*` JS/CSS/fonts, clean URL resolution (`/about` → `/about/index.html` or `/about.html`), automatic SPA fallback (unless `404.html` exists; override with `--spa` / `--no-spa`), `HEAD` support, `nosniff`, and `-p`/`--port`/`--host`/`--addr` flags. Dynamic SvelteKit Node server builds (`build/index.js` without HTML files) are rejected cleanly with guidance to switch to `@sveltejs/adapter-static`.
+
 Outputs:
 - `target/x86_64-unknown-linux-musl/release/<app-name>`
 - `target/aarch64-unknown-linux-musl/release/<app-name>`

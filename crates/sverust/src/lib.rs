@@ -1,6 +1,8 @@
 mod app;
 mod assets;
 mod config;
+#[cfg(feature = "desktop")]
+mod desktop;
 mod document;
 mod macros;
 mod metadata;
@@ -12,6 +14,8 @@ mod revalidation;
 pub use app::{App, Site};
 pub use assets::{Assets, PageAsset, PublicAsset, StaticDirManifest, StaticHtmlBundle, StaticHtmlEntry};
 pub use config::{Config, ConfigError, I18nConfig, ServerConfig};
+#[cfg(feature = "desktop")]
+pub use desktop::DesktopOptions;
 pub use metadata::Metadata;
 pub use page::Page;
 pub use redirect::{InvalidRedirect, RedirectKind};

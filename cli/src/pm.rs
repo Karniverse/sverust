@@ -309,6 +309,22 @@ pub fn run_install(root: &Path, pm: PackageManager) -> Result<(), String> {
     Ok(())
 }
 
+pub fn run_build_script(root: &Path, pm: PackageManager) -> Result<(), String> {
+    let bin = find_on_path(pm.candidate_bins()).unwrap_or_else(|| {
+        std::path::PathBuf::from(pm.candidate_bins()[0])
+    });
+    println!("[sverust] Running `{} run build`...", pm.name());
+    let status = Command::new(&bin)
+        .args(["run", "build"])
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("failed to run `{} run build`: {e}", pm.name()))?;
+    if !status.success() {
+        return Err(format!("`{} run build` exited with {status}", pm.name()));
+    }
+    Ok(())
+}
+
 pub fn runtime_command(runtime: JsRuntime) -> Command {
     let bin = find_on_path(&[runtime.executable(), runtime.name()])
         .unwrap_or_else(|| std::path::PathBuf::from(runtime.name()));

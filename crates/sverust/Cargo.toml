@@ -14,6 +14,7 @@ categories = ["web-programming::http-server", "web-programming"]
 default = ["boa"]
 boa = ["dep:boa_engine"]
 boa-intl = ["boa", "boa_engine/intl_bundled"]
+desktop = ["dep:tao", "dep:wry"]
 
 [dependencies]
 axum = "0.8"
@@ -27,3 +28,5 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }
 url = "2"
 percent-encoding = "2"
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }

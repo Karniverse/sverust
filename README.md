@@ -43,10 +43,15 @@ cargo install cargo-sverust --locked --root .tools
 # Optional: bake matching production origin for embedded static HTML
 SVERUST_PUBLIC_URL=https://your-domain.com cargo sverust build
 
-# Static Linux cross-compiles (auto-uses bundled rust-lld, zero Docker/C toolchain)
+# Static Linux cross-compiles (auto-uses cargo-zigbuild if zig is installed, else bundled rust-lld for pure Rust)
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 cargo sverust build --target x86_64-unknown-linux-musl
 cargo sverust build --target aarch64-unknown-linux-musl
+
+# Pack an existing static Svelte / Vite / SvelteKit (adapter-static) app into a zero-JS single binary
+# (zero edits to the original project; no Boa JS engine linked)
+cargo sverust pack ../my-sveltekit-site --out ./out
+cargo sverust pack ../my-vite-app --target aarch64-unknown-linux-musl --out ./out
 ```
 
 Verified release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
@@ -78,19 +83,31 @@ cargo sverust dev --port 8080 --no-watch
 | Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | — | `60` (`0` disables) |
 | Tokio threads | — | `SVERUST_RUNTIME_THREADS` | — | `1..=4` |
 
+## Optional Desktop Mode (Zero Open Network Ports)
+
+Enable the off-by-default `desktop` feature on `sverust` to open a native OS WebView window (`wry` + `tao`: WebView2 / WKWebView / WebKitGTK) backed directly in memory by your Axum router — no TCP port, no firewall prompt, and zero GUI dependencies on server builds:
+
+```toml
+sverust = { version = "0.3", features = ["desktop"] }
+```
+
+```rust
+app.serve_desktop_with(sverust::DesktopOptions::new("My App").size(1200.0, 800.0))
+```
+
 ## Documentation
 
 - [Getting Started](docs/getting-started.md) — install, interactive `npm`/`bun`/`pnpm`/`yarn`, `new`, `dev`, `check`, `doctor`
 - [Routing & Loaders](docs/routing-and-loaders.md) — `app/**/page.svelte`, `[param]`, `[locale]`, `layout.svelte`, `page.rs`, APIs, redirects
 - [Rendering, Memory & Caching](docs/rendering-and-caching.md) — Boa worker pool, GC, idle retirement, `boa-intl`, `server_only()`, `client_cache()`, SSE `Revalidator`
 - [Static HTML & Configuration](docs/static-html-and-config.md) — `.sverust.config`, `static_paths`, `prerender()`, `with_static_dir()`, `schema_version()`, `retain_assets()`
-- [Deployment & Cross-Compilation](docs/deployment.md) — single-binary release, `x86_64`/`aarch64` `musl`, `[profile.release]` tuning, `systemd`
-- [API Reference](docs/api-reference.md) — `App`, `Page`, `Metadata`, `Revalidator`, `Site`, `render()`, macros
+- [Deployment & Cross-Compilation](docs/deployment.md) — single-binary release, `cargo sverust pack`, `x86_64`/`aarch64` `musl`, `zig`, `[profile.release]` tuning, `systemd`
+- [API Reference](docs/api-reference.md) — `App`, `Page`, `Metadata`, `Revalidator`, `DesktopOptions`, `Site`, `render()`, macros
 
 ## Workspace Layout
 
-- `crates/sverust` — Runtime engine (`App`, `Page`, `Metadata`, `RedirectKind`, `Revalidator`, `SsrWorkerPool`, `render()`, `app!()` / `assets!()` / `built_html!()`).
-- `cli` — `cargo-sverust` CLI (`new`, `dev`, `build`, `check`, `bundle`, `doctor`).
+- `crates/sverust` — Runtime engine (`App`, `Page`, `Metadata`, `RedirectKind`, `Revalidator`, `SsrWorkerPool`, `render()`, optional `desktop` feature via `wry` + `tao`, `app!()` / `assets!()` / `built_html!()`).
+- `cli` — `cargo-sverust` CLI (`new`, `dev`, `build`, `pack`, `check`, `bundle`, `doctor`).
 - `examples/starter` — Sample app with static HTML, dynamic `page.rs`, Svelte 5 runes, `/api/health`, `308` redirect, soft navigation, and custom 404.
 - `spikes/boa-svelte5` — Day-1 proof-of-concept and fresh-vs-reused Boa benchmark.
 

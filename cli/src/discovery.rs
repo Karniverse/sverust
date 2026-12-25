@@ -145,7 +145,7 @@ fn collect_pages(
     Ok(())
 }
 
-fn mime_type_for(path: &Path) -> &'static str {
+pub(crate) fn mime_type_for(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
