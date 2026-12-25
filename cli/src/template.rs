@@ -8,6 +8,7 @@ pub fn scaffold(name: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir.join("app")).map_err(|e| e.to_string())?;
 
+    let sverust_version = env!("CARGO_PKG_VERSION");
     let cargo_toml = format!(
         r#"[package]
 name = "{name}"
@@ -15,7 +16,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-sverust = "0.1.0"
+sverust = "{sverust_version}"
 "#
     );
     let package_json = format!(

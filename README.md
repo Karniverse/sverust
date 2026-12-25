@@ -1,5 +1,14 @@
 # Sverust
 
+[![sverust on crates.io](https://img.shields.io/crates/v/sverust?label=sverust&style=flat&logo=rust)](https://crates.io/crates/sverust)
+[![cargo-sverust on crates.io](https://img.shields.io/crates/v/cargo-sverust?label=cargo-sverust&style=flat&logo=rust)](https://crates.io/crates/cargo-sverust)
+[![docs.rs](https://img.shields.io/docsrs/sverust?style=flat&logo=docsdotrs)](https://docs.rs/sverust)
+[![crates.io downloads](https://img.shields.io/crates/d/sverust?label=downloads&style=flat)](https://crates.io/crates/sverust)
+[![Svelte 5](https://img.shields.io/badge/UI-Svelte%205-FF3E00?style=flat&logo=svelte&logoColor=white)](https://svelte.dev)
+[![Rust edition 2024](https://img.shields.io/badge/Rust-edition%202024-DEA584?style=flat&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![MIT license](https://img.shields.io/github/license/Karniverse/sverust?style=flat)](https://github.com/Karniverse/sverust/blob/main/LICENSE)
+[![GitHub last commit](https://img.shields.io/github/last-commit/Karniverse/sverust?style=flat&logo=github)](https://github.com/Karniverse/sverust/commits/main)
+
 **Single-binary server-rendered Svelte 5 applications on Rust + Axum 0.8 + a pure-Rust Boa worker pool.**
 
 Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — Rust owns routing, data loaders (`page.rs`), redirects, metadata, APIs, static HTML embedding, and SSE cache revalidation — while swapping React 19 for **Svelte 5** and defaulting to **reused-context pure-Rust Boa workers**.
