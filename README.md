@@ -15,6 +15,7 @@ Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — 
 
 - **Zero Node.js at runtime:** Build-time compilation uses `svelte/compiler` + `esbuild`; production deploys as a single native executable.
 - **Pure Rust by default:** Uses `boa_engine 0.22.0` (`default-features = false, features = ["float16", "xsum"]`) — no C compiler, no V8 download, effortless static `musl` / `aarch64` cross-compilation. Opt-in `boa-intl` feature enables `boa_engine/intl_bundled`.
+- **Ultra-low memory footprint:** Defaults to **1 lazy Boa worker** (GC'd right after `server.js` init and retired after **60s idle**) and a Tokio runtime capped to `1..=4` threads. Measured on `examples/starter` (release): **1.09 MB Private** idle / **6.06 MB Private** active dynamic SSR / **3.14 MB Private** after idle retirement.
 - **Fast pure-Rust SSR:** Reusing one `Context` per worker thread delivered **1.49 ms p50 (~598 req/s single-thread)** in the Day-1 spike ([spikes/boa-svelte5](https://github.com/Karniverse/sverust/tree/main/spikes/boa-svelte5)), **25× faster** than re-parsing per request.
 - **Native layout wrapping:** `cargo-sverust` generates real Svelte 5 wrapper components nesting `layout.svelte` → `page.svelte` for single-pass SSR and clean hydration.
 
@@ -42,6 +43,70 @@ cargo install cargo-sverust --locked --root .tools
 ./.tools/bin/cargo-sverust dev
 ```
 
+## Build & Release Single Binary
+
+```sh
+# Optional: bake matching production origin for embedded static HTML
+SVERUST_PUBLIC_URL=https://your-domain.com cargo sverust build
+```
+
+This bundles Svelte 5 assets, renders static HTML into `dist/static/`, and embeds everything into `target/release/<app-name>` (no Node.js or `dist/` required at runtime).
+
+### Cross-Compiling Static Linux (`x86_64` & `aarch64`)
+
+Add the target once with `rustup`:
+
+```sh
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+```
+
+Then cross-compile in one command (runs static HTML generation on the host first and automatically uses bundled `rust-lld` for `*-musl` targets — zero Docker, zero C toolchain):
+
+```sh
+cargo sverust build --target x86_64-unknown-linux-musl
+cargo sverust build --target aarch64-unknown-linux-musl
+```
+
+Verified static release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
+
+| Target | Binary Size |
+| --- | :---: |
+| `x86_64-pc-windows-msvc` | `11.03 MB` |
+| `x86_64-unknown-linux-musl` | `9.74 MB` |
+| `aarch64-unknown-linux-musl` (e.g., Orange Pi Zero 2W) | `8.18 MB` |
+
+For even smaller binaries, add this to your app's `Cargo.toml`:
+
+```toml
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+```
+
+## Launch Flags & Memory Tuning
+
+Override listen address, port, or worker tuning at launch (precedence: **CLI flags > env vars > `.sverust.config`**):
+
+```sh
+./my-app --port 8080
+./my-app -p 8080 --host 0.0.0.0
+./my-app --addr 127.0.0.1:9000
+./my-app --workers 2 --idle-timeout 120   # 0 keeps Boa warm forever
+cargo sverust dev --port 8080 --no-watch
+```
+
+| Setting | CLI Flag | Env Var | `.sverust.config` | Default |
+| --- | --- | --- | --- | --- |
+| Listen address | `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` |
+| Listen port | `--port <PORT>`, `-p` | — | `[server] port` | `3000` |
+| Public origin | — | `SVERUST_PUBLIC_URL` | — | `http://<addr>` (or loopback for `0.0.0.0`/`[::]`) |
+| Boa SSR workers | `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` |
+| Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | — | `60` (`0` disables) |
+| Tokio threads | — | `SVERUST_RUNTIME_THREADS` | — | `1..=4` |
+
 ## Quick Try (from workspace root)
 
 ```sh
@@ -51,19 +116,7 @@ cargo run --manifest-path ../../cli/Cargo.toml -- doctor
 cargo run --manifest-path ../../cli/Cargo.toml -- build
 ```
 
-Then run the built executable (`../../target/release/sverust-starter`) and open `http://127.0.0.1:3100`.
-
-Override the listen address, port, or memory/worker tuning at launch (precedence: flags > env vars > `.sverust.config`):
-
-```sh
-./sverust-starter --port 8080
-./sverust-starter -p 8080 --host 0.0.0.0
-./sverust-starter --addr 127.0.0.1:9000
-./sverust-starter --workers 2 --idle-timeout 120   # 0 keeps Boa warm forever
-cargo sverust dev --port 8080
-```
-
-Defaults prioritize the lowest possible memory footprint: **1 lazy Boa worker** (reclaims parser garbage via `boa_engine::gc::force_collect()` and retires after **60s idle**), plus a built-in Tokio runtime capped to `1..=4` worker threads (`SVERUST_RUNTIME_THREADS` overrides).
+Then run `../../target/release/sverust-starter` and open `http://127.0.0.1:3100`.
 
 ## Engine Choice (Boa Default, No V8 Needed Yet)
 
@@ -71,7 +124,7 @@ Sverust defaults to pure-Rust `boa_engine` with reused per-thread contexts. Beca
 
 ## Roadmap
 
+- GitHub Actions CI & multi-platform release workflow (`windows`, `linux-x86_64-musl`, `linux-aarch64-musl`)
 - Code-split client routes for larger multi-page apps
 - Optional `v8` backend (`default-features = false, features = ["v8"]`) if JS-heavy workloads require it
-- Linux `musl` / `aarch64` CI matrix and RSS benchmark
-- Documentation guides (`docs/`) for configuration, redirects, static HTML, and deployment
+- Documentation guides (`docs/`) for configuration, redirects, static HTML, and `systemd` deployment

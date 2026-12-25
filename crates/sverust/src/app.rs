@@ -810,11 +810,7 @@ impl App {
         }
 
         if let Some(dir) = prerender_arg() {
-            let allow_fallback = address
-                .parse::<SocketAddr>()
-                .map(|a| !a.ip().is_unspecified())
-                .unwrap_or(true);
-            let public_url = resolve_public_url(address, allow_fallback)?;
+            let public_url = resolve_public_url(address)?;
             let paths = self.static_paths();
             return self.prerender(public_url, paths, dir).await;
         }
@@ -828,7 +824,7 @@ impl App {
                 format!("invalid bind address `{address}`: {e}"),
             )
         })?;
-        let public_url = resolve_public_url(&addr.to_string(), !addr.ip().is_unspecified())?;
+        let public_url = resolve_public_url(&addr.to_string())?;
 
         let revalidator = self.revalidator();
         let shutdown_timeout = self.shutdown_timeout;
@@ -1159,17 +1155,31 @@ fn apply_addr_flags(base_addr: &str, args: &[String]) -> io::Result<String> {
     Ok(format_host_port(&host, port))
 }
 
-fn resolve_public_url(address: &str, allow_addr_fallback: bool) -> io::Result<Url> {
+fn default_public_url_for_addr(address: &str) -> (String, bool) {
+    if let Ok(sock) = address.parse::<SocketAddr>()
+        && sock.ip().is_unspecified()
+    {
+        let fallback = if sock.is_ipv6() {
+            format!("http://[::1]:{}", sock.port())
+        } else {
+            format!("http://127.0.0.1:{}", sock.port())
+        };
+        return (fallback, true);
+    }
+    (format!("http://{address}"), false)
+}
+
+fn resolve_public_url(address: &str) -> io::Result<Url> {
     let raw = match std::env::var("SVERUST_PUBLIC_URL") {
         Ok(v) => v,
         Err(_) => {
-            if !allow_addr_fallback {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "SVERUST_PUBLIC_URL is required when binding to 0.0.0.0 or [::]",
-                ));
+            let (fallback, used_unspecified_fallback) = default_public_url_for_addr(address);
+            if used_unspecified_fallback {
+                eprintln!(
+                    "[sverust] note: SVERUST_PUBLIC_URL not set for {address}; using {fallback} for canonical URLs"
+                );
             }
-            format!("http://{address}")
+            fallback
         }
     };
     let url = Url::parse(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -1264,10 +1274,26 @@ async fn revalidation_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_addr_flags, parse_worker_flags};
+    use super::{apply_addr_flags, default_public_url_for_addr, parse_worker_flags};
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn falls_back_public_url_for_unspecified_bind_addrs() {
+        assert_eq!(
+            default_public_url_for_addr("0.0.0.0:3140"),
+            ("http://127.0.0.1:3140".to_string(), true)
+        );
+        assert_eq!(
+            default_public_url_for_addr("[::]:3140"),
+            ("http://[::1]:3140".to_string(), true)
+        );
+        assert_eq!(
+            default_public_url_for_addr("127.0.0.1:3140"),
+            ("http://127.0.0.1:3140".to_string(), false)
+        );
     }
 
     #[test]
