@@ -6,7 +6,7 @@ Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — 
 
 - **Zero Node.js at runtime:** Build-time compilation uses `svelte/compiler` + `esbuild`; production deploys as a single native executable.
 - **Pure Rust by default:** Uses `boa_engine 0.22.0` (`default-features = false, features = ["float16", "xsum"]`) — no C compiler, no V8 download, effortless static `musl` / `aarch64` cross-compilation. Opt-in `boa-intl` feature enables `boa_engine/intl_bundled`.
-- **Fast pure-Rust SSR:** Reusing one `Context` per worker thread delivered **1.49 ms p50 (~598 req/s single-thread)** in the Day-1 spike ([spikes/boa-svelte5](spikes/boa-svelte5)), **25× faster** than re-parsing per request.
+- **Fast pure-Rust SSR:** Reusing one `Context` per worker thread delivered **1.49 ms p50 (~598 req/s single-thread)** in the Day-1 spike ([spikes/boa-svelte5](https://github.com/Karniverse/sverust/tree/main/spikes/boa-svelte5)), **25× faster** than re-parsing per request.
 - **Native layout wrapping:** `cargo-sverust` generates real Svelte 5 wrapper components nesting `layout.svelte` → `page.svelte` for single-pass SSR and clean hydration.
 
 ## Workspace Layout

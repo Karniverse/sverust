@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Create, develop, check, and build Sverust (Rust + Axum + Svelte 5 SSR) applications."
+documentation = "https://docs.rs/cargo-sverust"
+readme = "README.md"
+description = "Create, develop, validate, and build Sverust (Rust + Axum + Svelte 5 SSR) applications."
+keywords = ["svelte", "ssr", "cargo", "cli", "web"]
+categories = ["development-tools::cargo-plugins", "command-line-utilities", "web-programming"]
 
 [[bin]]
 name = "cargo-sverust"

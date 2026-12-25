@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/sverust"
+readme = "../../README.md"
 description = "Server-rendered Svelte 5 applications on a native Rust + Axum server with a pure-Rust Boa worker pool."
-publish = false
+keywords = ["svelte", "ssr", "axum", "boa", "web"]
+categories = ["web-programming::http-server", "web-programming"]
 
 [features]
 default = ["boa"]
