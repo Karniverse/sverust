@@ -111,7 +111,5 @@ Sverust defaults to pure-Rust `boa_engine` with reused per-thread contexts. Beca
 
 ## Roadmap
 
-- First-class `public/` static files & `App::extension()` / `App::layer()` ergonomics for shared state in `page.rs`
-- GitHub Actions CI & multi-platform release workflow (`windows`, `linux-x86_64-musl`, `linux-aarch64-musl`)
 - Route-level code splitting for `client.js`
 - Optional `v8` backend (`default-features = false, features = ["v8"]`) only if JS-heavy workloads require it

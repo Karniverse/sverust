@@ -2,7 +2,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, RawPathParams, State};
 use axum::handler::Handler;
-use axum::http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE, VARY};
+use axum::http::header::{
+    ACCEPT, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, SET_COOKIE, VARY,
+};
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, get};
@@ -19,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::ServiceExt;
 use url::Url;
 
-use crate::assets::{Assets, StaticDir, StaticDirManifest, StaticHtmlBundle};
+use crate::assets::{Assets, PublicAsset, StaticDir, StaticDirManifest, StaticHtmlBundle};
 use crate::metadata::Metadata;
 use crate::page::Page;
 use crate::redirect::{RedirectKind, RedirectRule, build_location, validate_redirect};
@@ -178,6 +180,8 @@ pub struct App {
     shutdown_timeout: Duration,
     static_html: StaticHtmlBundle,
     static_dir: Option<PathBuf>,
+    public_assets: &'static [PublicAsset],
+    router_layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     static_paths_override: Vec<String>,
     static_html_enabled: bool,
     default_addr: String,
@@ -212,6 +216,8 @@ impl App {
             shutdown_timeout: Duration::from_secs(30),
             static_html: StaticHtmlBundle::empty(),
             static_dir: None,
+            public_assets: &[],
+            router_layers: Vec::new(),
             static_paths_override: Vec::new(),
             static_html_enabled: true,
             default_addr: "127.0.0.1:3000".to_string(),
@@ -269,6 +275,34 @@ impl App {
     /// Serve prerendered static HTML files from an external directory containing `manifest.json` and `<sha256>.html`.
     pub fn with_static_dir(mut self, directory: impl Into<PathBuf>) -> Self {
         self.static_dir = Some(directory.into());
+        self
+    }
+
+    /// Serve embedded static files from `public/` (e.g., `/favicon.ico`, `/images/*`).
+    pub fn with_public_assets(mut self, assets: &'static [PublicAsset]) -> Self {
+        self.public_assets = assets;
+        self
+    }
+
+    /// Share typed application state (DB pool, HTTP client, config) with `page.rs` loaders and APIs via `axum::Extension<T>`.
+    pub fn extension<T>(self, value: T) -> Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        self.layer(axum::Extension(value))
+    }
+
+    /// Attach any Tower/Axum middleware layer across all pages, APIs, static hits, public files, and 404s.
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
+        L::Service: tower::Service<Request<Body>> + Clone + Send + Sync + 'static,
+        <L::Service as tower::Service<Request<Body>>>::Response: IntoResponse + 'static,
+        <L::Service as tower::Service<Request<Body>>>::Error: Into<std::convert::Infallible> + 'static,
+        <L::Service as tower::Service<Request<Body>>>::Future: Send + 'static,
+    {
+        self.router_layers
+            .push(Box::new(move |router: Router| router.layer(layer)));
         self
     }
 
@@ -552,23 +586,74 @@ impl App {
         }
 
         // 4. Pages
+        let mut claimed_routes: HashSet<String> = redirect_sources.clone();
         for (route, handler) in self.pages {
             if !redirect_sources.contains(&route) {
+                claimed_routes.insert(route.clone());
                 router = router.route(&route, handler);
             }
         }
 
         // 5. APIs
         for (route, handler) in self.apis {
+            claimed_routes.insert(route.clone());
             router = router.route(&route, handler);
         }
 
-        // 6. Custom 404 fallback
+        // 6. Embedded `public/` static files (skipping paths explicitly overridden by a page/API/redirect)
+        for asset in self.public_assets {
+            if asset.path == REVALIDATION_PATH || asset.path.starts_with("/assets/sverust-v1-") {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("public asset `{}` collides with reserved Sverust path", asset.path),
+                ));
+            }
+            if claimed_routes.contains(asset.path) || !mounted_assets.insert(asset.path) {
+                continue;
+            }
+            let bytes = asset.bytes;
+            let content_type = asset.content_type;
+            let etag = format!("\"{}\"", &sha256_hex(bytes)[..16]);
+            router = router.route(
+                asset.path,
+                get(move |headers: axum::http::HeaderMap| {
+                    let etag = etag.clone();
+                    async move {
+                        if headers
+                            .get(IF_NONE_MATCH)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.trim() == etag || v.split(',').any(|p| p.trim() == etag))
+                        {
+                            return (
+                                StatusCode::NOT_MODIFIED,
+                                [
+                                    (CACHE_CONTROL, "public, max-age=3600".to_string()),
+                                    (ETAG, etag),
+                                ],
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [
+                                (CONTENT_TYPE, content_type.to_string()),
+                                (CACHE_CONTROL, "public, max-age=3600".to_string()),
+                                (ETAG, etag),
+                            ],
+                            bytes,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        }
+
+        // 7. Custom 404 fallback
         router = router.fallback(|page: Page| async move { page.not_found().await });
 
-        // 7. Static HTML fast-path middleware (GET/HEAD, no query, not soft-nav)
+        // 8. Static HTML fast-path middleware (GET/HEAD, no query, not soft-nav)
         let site_for_mw = site.clone();
-        let router = router.with_state(site).layer(axum::middleware::from_fn(
+        let mut router = router.with_state(site).layer(axum::middleware::from_fn(
             move |mut req: Request<Body>, next: axum::middleware::Next| {
                 let site = site_for_mw.clone();
                 async move {
@@ -598,6 +683,11 @@ impl App {
                 }
             },
         ));
+
+        // 9. User extensions and middleware layers (apply to pages, APIs, static hits, public files, and 404s)
+        for apply in self.router_layers {
+            router = apply(router);
+        }
 
         Ok(router)
     }
@@ -854,11 +944,12 @@ impl App {
             0
         };
 
+        let public_count = self.public_assets.len();
         let router = self.try_into_router(public_url.clone())?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let bound_addr = listener.local_addr()?;
         println!(
-            "[sverust] Listening on http://{bound_addr} (public={public_url}, boa_workers={boa_workers}, idle_timeout={}s, static_html={})",
+            "[sverust] Listening on http://{bound_addr} (public={public_url}, boa_workers={boa_workers}, idle_timeout={}s, static_html={}, public_files={public_count})",
             boa_idle_timeout.as_secs(),
             embedded_count + dir_count
         );

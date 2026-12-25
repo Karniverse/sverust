@@ -4,8 +4,8 @@ use axum::routing::get;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use sverust::{
-    App, Assets, Metadata, PAGE_JSON_MEDIA_TYPE, Page, PageAsset, REVALIDATION_PATH, RedirectKind,
-    SsrMeta, SsrRequest, StaticHtmlBundle, StaticHtmlEntry, render,
+    App, Assets, Metadata, PAGE_JSON_MEDIA_TYPE, Page, PageAsset, PublicAsset, REVALIDATION_PATH,
+    RedirectKind, SsrMeta, SsrRequest, StaticHtmlBundle, StaticHtmlEntry, render,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -627,4 +627,97 @@ async fn revalidator_sse_events_and_graceful_shutdown() {
         .expect("server must shut down promptly despite active SSE stream")
         .unwrap();
     assert!(server_res.is_ok());
+}
+
+#[tokio::test]
+async fn public_assets_etag_and_extension_layer() {
+    use axum::Extension;
+    use std::sync::Arc;
+
+    const PUB: &[PublicAsset] = &[PublicAsset {
+        path: "/favicon.ico",
+        bytes: b"ICO_BYTES",
+        content_type: "image/x-icon",
+    }];
+
+    #[derive(Clone)]
+    struct SharedConfig {
+        label: &'static str,
+    }
+
+    let router = App::new("en", ASSETS)
+        .with_public_assets(PUB)
+        .extension(Arc::new(SharedConfig { label: "from-ext" }))
+        .layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| async move {
+                let mut resp = next.run(req).await;
+                resp.headers_mut()
+                    .insert("x-custom-layer", HeaderValue::from_static("applied"));
+                resp
+            },
+        ))
+        .page("/blog/{slug}", |page: Page, Extension(cfg): Extension<Arc<SharedConfig>>| async move {
+            page.render(serde_json::json!({ "title": cfg.label }), Metadata::default())
+                .await
+        })
+        .api(
+            "/api/ext",
+            get(|Extension(cfg): Extension<Arc<SharedConfig>>| async move { cfg.label }),
+        )
+        .try_into_router(base_url())
+        .unwrap();
+
+    // Public file served with content type, ETag, and custom layer header
+    let pub_resp = router
+        .clone()
+        .oneshot(Request::get("/favicon.ico").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::OK);
+    assert_eq!(pub_resp.headers().get(header::CONTENT_TYPE).unwrap(), "image/x-icon");
+    assert_eq!(pub_resp.headers().get("x-custom-layer").unwrap(), "applied");
+    let etag = pub_resp.headers().get(header::ETAG).unwrap().clone();
+    assert_eq!(body_string(pub_resp).await, "ICO_BYTES");
+
+    // Matching If-None-Match returns 304 Not Modified
+    let not_mod = router
+        .clone()
+        .oneshot(
+            Request::get("/favicon.ico")
+                .header(header::IF_NONE_MATCH, etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+    // Extension available in page.rs loader and API route
+    let page_resp = router
+        .clone()
+        .oneshot(Request::get("/blog/test").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(page_resp.headers().get("x-custom-layer").unwrap(), "applied");
+    assert!(body_string(page_resp).await.contains("from-ext"));
+
+    let api_resp = router
+        .oneshot(Request::get("/api/ext").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(body_string(api_resp).await, "from-ext");
+}
+
+#[test]
+fn rejects_reserved_public_asset_path() {
+    const BAD_PUB: &[PublicAsset] = &[PublicAsset {
+        path: "/assets/sverust-v1-collision.js",
+        bytes: b"bad",
+        content_type: "text/javascript",
+    }];
+    let err = App::new("en", ASSETS)
+        .with_public_assets(BAD_PUB)
+        .try_into_router(base_url())
+        .unwrap_err();
+    assert!(err.to_string().contains("reserved"));
 }

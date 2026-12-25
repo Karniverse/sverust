@@ -10,7 +10,7 @@ mod renderer;
 mod revalidation;
 
 pub use app::{App, Site};
-pub use assets::{Assets, PageAsset, StaticDirManifest, StaticHtmlBundle, StaticHtmlEntry};
+pub use assets::{Assets, PageAsset, PublicAsset, StaticDirManifest, StaticHtmlBundle, StaticHtmlEntry};
 pub use config::{Config, ConfigError, I18nConfig, ServerConfig};
 pub use metadata::Metadata;
 pub use page::Page;

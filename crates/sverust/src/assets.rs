@@ -40,6 +40,17 @@ impl Assets {
     }
 }
 
+/// A single static file from `public/` embedded inside the executable.
+#[derive(Debug, Clone, Copy)]
+pub struct PublicAsset {
+    /// Public URL path (e.g. `"/favicon.ico"`, `"/images/logo.png"`).
+    pub path: &'static str,
+    /// Raw file contents embedded via `include_bytes!`.
+    pub bytes: &'static [u8],
+    /// HTTP `Content-Type` header value.
+    pub content_type: &'static str,
+}
+
 /// A single prerendered static HTML document embedded inside the executable.
 #[derive(Debug, Clone, Copy)]
 pub struct StaticHtmlEntry {

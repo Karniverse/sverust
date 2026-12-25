@@ -15,8 +15,19 @@ pub struct DiscoveredPage {
 }
 
 #[derive(Debug, Clone)]
+pub struct PublicFile {
+    /// Public URL path, e.g. `/favicon.ico`, `/images/logo.png`
+    pub url_path: String,
+    /// Path relative to app root with forward slashes, e.g. `public/favicon.ico`
+    pub rel_path: String,
+    /// Detected MIME type
+    pub content_type: &'static str,
+}
+
+#[derive(Debug, Clone)]
 pub struct AppManifest {
     pub pages: Vec<DiscoveredPage>,
+    pub public_files: Vec<PublicFile>,
     pub not_found_rel: Option<String>,
     pub not_found_layouts_rel: Vec<String>,
 }
@@ -134,6 +145,76 @@ fn collect_pages(
     Ok(())
 }
 
+fn mime_type_for(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "ico" => "image/x-icon",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
+        "wasm" => "application/wasm",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+fn collect_public_files(public_dir: &Path, dir: &Path, out: &mut Vec<PublicFile>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to read `{}`: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.'))
+        })
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            collect_public_files(public_dir, &path, out)?;
+        } else if path.is_file() {
+            let sub = to_slash(path.strip_prefix(public_dir).unwrap());
+            let url_path = format!("/{sub}");
+            if url_path == "/_sverust/revalidation" || url_path.starts_with("/assets/sverust-v1-") {
+                return Err(format!(
+                    "public file `public/{sub}` collides with reserved Sverust path `{url_path}`"
+                ));
+            }
+            out.push(PublicFile {
+                url_path,
+                rel_path: format!("public/{sub}"),
+                content_type: mime_type_for(&path),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn discover(root: &Path) -> Result<AppManifest, String> {
     let app_dir = root.join("app");
     if !app_dir.is_dir() {
@@ -173,8 +254,15 @@ pub fn discover(root: &Path) -> Result<AppManifest, String> {
         None
     };
 
+    let mut public_files = Vec::new();
+    let public_dir = root.join("public");
+    if public_dir.is_dir() {
+        collect_public_files(&public_dir, &public_dir, &mut public_files)?;
+    }
+
     Ok(AppManifest {
         pages,
+        public_files,
         not_found_rel,
         not_found_layouts_rel,
     })
@@ -226,5 +314,34 @@ mod tests {
         assert_eq!(blog.id, "blog__p_slug");
         assert!(blog.loader_rel.is_some());
         assert_eq!(blog.layouts_rel, vec!["app/layout.svelte"]);
+        assert!(manifest.public_files.is_empty());
+    }
+
+    #[test]
+    fn discovers_public_files_and_rejects_reserved_collision() {
+        let base = std::env::temp_dir().join(format!(
+            "sverust-public-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("app")).unwrap();
+        std::fs::create_dir_all(base.join("public/images")).unwrap();
+        std::fs::write(base.join("app/style.css"), "").unwrap();
+        std::fs::write(base.join("app/page.svelte"), "<h1>hi</h1>").unwrap();
+        std::fs::write(base.join("public/favicon.ico"), b"ico").unwrap();
+        std::fs::write(base.join("public/images/logo.png"), b"png").unwrap();
+        std::fs::write(base.join("public/.hidden"), b"skip").unwrap();
+
+        let manifest = discover(&base).unwrap();
+        assert_eq!(manifest.public_files.len(), 2);
+        assert_eq!(manifest.public_files[0].url_path, "/favicon.ico");
+        assert_eq!(manifest.public_files[0].content_type, "image/x-icon");
+        assert_eq!(manifest.public_files[1].url_path, "/images/logo.png");
+        assert_eq!(manifest.public_files[1].content_type, "image/png");
+
+        std::fs::create_dir_all(base.join("public/assets")).unwrap();
+        std::fs::write(base.join("public/assets/sverust-v1-bad.js"), b"x").unwrap();
+        assert!(discover(&base).unwrap_err().contains("reserved"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -29,10 +29,28 @@ fn read_bin_name(root: &Path) -> Result<String, String> {
 }
 
 fn find_built_binary(root: &Path, bin_name: &str, profile: &str) -> Result<PathBuf, String> {
-    let exe_name = if cfg!(windows) {
+    find_built_binary_for_target(root, bin_name, profile, None)
+}
+
+fn find_built_binary_for_target(
+    root: &Path,
+    bin_name: &str,
+    profile: &str,
+    target: Option<&str>,
+) -> Result<PathBuf, String> {
+    let is_windows = match target {
+        Some(t) => t.contains("windows"),
+        None => cfg!(windows),
+    };
+    let exe_name = if is_windows {
         format!("{bin_name}.exe")
     } else {
         bin_name.to_string()
+    };
+
+    let rel_tail = match target {
+        Some(t) => PathBuf::from(t).join(profile).join(&exe_name),
+        None => PathBuf::from(profile).join(&exe_name),
     };
 
     // Support both standalone crates and Cargo workspaces via `cargo metadata`
@@ -45,17 +63,40 @@ fn find_built_binary(root: &Path, bin_name: &str, profile: &str) -> Result<PathB
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         && let Some(target_dir) = val.get("target_directory").and_then(|v| v.as_str())
     {
-        let p = PathBuf::from(target_dir).join(profile).join(&exe_name);
+        let p = PathBuf::from(target_dir).join(&rel_tail);
         if p.is_file() {
             return Ok(p);
         }
     }
 
-    let fallback = root.join("target").join(profile).join(&exe_name);
+    let fallback = root.join("target").join(&rel_tail);
     if fallback.is_file() {
         return Ok(fallback);
     }
     Err(format!("could not locate built {profile} binary `{exe_name}`"))
+}
+
+fn format_binary_size(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let bytes = meta.len();
+            if bytes >= 1024 * 1024 {
+                format!("{:.2} MB", (bytes as f64) / (1024.0 * 1024.0))
+            } else {
+                format!("{:.1} KB", (bytes as f64) / 1024.0)
+            }
+        }
+        Err(_) => "unknown size".to_string(),
+    }
+}
+
+fn print_final_binary(path: &Path) {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let display = abs
+        .to_str()
+        .map(|s| s.strip_prefix(r"\\?\").unwrap_or(s).to_string())
+        .unwrap_or_else(|| abs.display().to_string());
+    println!("[sverust] Final binary: {display} ({})", format_binary_size(path));
 }
 
 fn local_bin(root: &Path, name: &str) -> Option<PathBuf> {
@@ -80,7 +121,7 @@ fn check_tool(name: &str, arg: &str) -> Result<String, String> {
 }
 
 fn cmd_doctor(root: &Path) -> Result<(), String> {
-    println!("Sverust doctor ({})", root.display());
+    println!("Sverust doctor v{} ({})", env!("CARGO_PKG_VERSION"), root.display());
     let rustc = check_tool("rustc", "--version")?;
     let cargo = check_tool("cargo", "--version")?;
     println!("  [OK] {rustc}");
@@ -140,8 +181,9 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
 
     let manifest = discovery::discover(root)?;
     println!(
-        "  [OK] Discovered {} route(s), not-found={}",
+        "  [OK] Discovered {} route(s), {} public file(s), not-found={}",
         manifest.pages.len(),
+        manifest.public_files.len(),
         manifest.not_found_rel.is_some()
     );
     for p in &manifest.pages {
@@ -236,7 +278,7 @@ fn walk_snapshot(dir: &Path, out: &mut WatchSnapshot) {
 
 fn take_snapshot(root: &Path) -> WatchSnapshot {
     let mut snap = WatchSnapshot::new();
-    for dir_name in ["app", "src"] {
+    for dir_name in ["app", "src", "public"] {
         walk_snapshot(&root.join(dir_name), &mut snap);
     }
     for file_name in ["Cargo.toml", ".sverust.config", "package.json"] {
@@ -693,9 +735,11 @@ fn cmd_build(root: &Path, target: Option<&str>) -> Result<(), String> {
                 "`cargo build --release --target {target_triple}` exited with {status}"
             ));
         }
+        let final_bin = find_built_binary_for_target(root, &bin_name, "release", Some(target_triple))?;
         println!(
             "[sverust] Cross-compile build complete for `{bin_name}` ({target_triple}, build_id={build_id})."
         );
+        print_final_binary(&final_bin);
         return Ok(());
     }
 
@@ -735,7 +779,9 @@ fn cmd_build(root: &Path, target: Option<&str>) -> Result<(), String> {
         }
     }
 
+    let final_bin = find_built_binary_for_target(root, &bin_name, "release", None)?;
     println!("[sverust] Release build complete for `{bin_name}` (build_id={build_id}).");
+    print_final_binary(&final_bin);
     Ok(())
 }
 
@@ -768,8 +814,15 @@ fn main() -> ExitCode {
         Some("check") => cmd_check(&root),
         Some("doctor") => cmd_doctor(&root),
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
+        Some("version") | Some("-V") | Some("--version") => {
+            println!("cargo-sverust {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("help") | Some("-h") | Some("--help") | None => {
-            println!("cargo sverust — build single-binary Rust + Axum + Svelte 5 SSR apps");
+            println!(
+                "cargo sverust v{} — build single-binary Rust + Axum + Svelte 5 SSR apps",
+                env!("CARGO_PKG_VERSION")
+            );
             println!();
             println!("Commands:");
             println!("  new [name] [opts]  Scaffold a new Sverust app (full welcome + offline /docs)");
@@ -783,6 +836,7 @@ fn main() -> ExitCode {
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");
+            println!("  version (-V)       Print cargo-sverust version");
             Ok(())
         }
         Some(other) => Err(format!("unknown subcommand `{other}` (try `cargo sverust help`)")),

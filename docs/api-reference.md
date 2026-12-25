@@ -31,7 +31,9 @@ App::new(default_locale: &str, assets: Assets) -> App
 - `.page_queue(capacity, timeout)` — Bounded wait queue; saturated/expired returns `503`.
 - `.stream_limit(limit)` — Max concurrent SSE revalidation streams (default `256`).
 - `.shutdown_timeout(Duration)` — Bounded graceful drain timeout (default `30s`).
-- `.with_static_html(StaticHtmlBundle)` / `.with_static_dir(path)` / `.static_html_enabled(bool)` / `.static_paths_config(iter)`.
+- `.with_static_html(StaticHtmlBundle)` / `.with_static_dir(path)` / `.with_public_assets(&[PublicAsset])` / `.static_html_enabled(bool)` / `.static_paths_config(iter)`.
+- `.extension(value)` — Inject typed shared state (`axum::Extension<T>`) across pages, APIs, and 404s.
+- `.layer(layer)` — Attach any Tower/Axum middleware layer across pages, APIs, static hits, public files, and 404s.
 - `.revalidator() -> Revalidator` — Obtain cloneable SSE invalidation handle.
 - `.static_paths() -> Vec<String>` — Concrete loader-free routes (with locale variants) + explicit `static_paths`.
 

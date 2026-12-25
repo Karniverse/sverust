@@ -135,5 +135,28 @@ if errorlevel 1 (
 
 echo [OK] Both crates published as v%CURVER%!
 
+git rev-parse -q --verify "refs/tags/v%CURVER%" >nul 2>&1
+if not errorlevel 1 (
+    echo [WARN] Tag v%CURVER% already exists locally; skipping tag creation.
+    goto :done
+)
+
+echo Creating and pushing tag v%CURVER% for GitHub Release...
+git tag "v%CURVER%"
+if errorlevel 1 (
+    echo [ERROR] git tag v%CURVER% failed.
+    pause
+    exit /b 1
+)
+
+git push origin "v%CURVER%"
+if errorlevel 1 (
+    echo [ERROR] git push origin v%CURVER% failed.
+    pause
+    exit /b 1
+)
+
+echo [OK] Tag v%CURVER% pushed — GitHub Actions will build and attach release binaries!
+
 :done
 pause

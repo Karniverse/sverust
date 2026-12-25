@@ -418,6 +418,16 @@ fn generate_routes_rs(manifest: &AppManifest, cfg: &Config) -> String {
             items.join(", ")
         ));
     }
+    if !manifest.public_files.is_empty() {
+        rs.push_str("    app = app.with_public_assets(&[\n");
+        for pf in &manifest.public_files {
+            rs.push_str(&format!(
+                "        sverust::PublicAsset {{ path: {:?}, bytes: include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{}\")), content_type: {:?} }},\n",
+                pf.url_path, pf.rel_path, pf.content_type
+            ));
+        }
+        rs.push_str("    ]);\n");
+    }
     for page in &manifest.pages {
         if page.loader_rel.is_some() {
             rs.push_str(&format!(
