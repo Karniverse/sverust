@@ -885,7 +885,7 @@ fn main() -> ExitCode {
             println!("                     Options: --dir <DIR>, --name <NAME>, --out <DIR>, --target <T>");
             println!("                              --no-build, --spa/--no-spa, --host <H>, --port/-p <P>");
             println!("                              --desktop [--title <T>] [--width <PX>] [--height <PX>]");
-            println!("                              [--icon <PNG|JPG|ICO|WEBP|BMP|GIF>] [--no-tray]");
+            println!("                              [--icon <PNG|JPG|ICO|WEBP|BMP|GIF>] [--no-tray] [--disable-gpu]");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");

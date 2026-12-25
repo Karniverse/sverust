@@ -36,6 +36,7 @@ pub struct DesktopOptions {
     pub resizable: bool,
     pub maximized: bool,
     pub devtools: bool,
+    pub disable_gpu: bool,
     pub initial_path: String,
 }
 
@@ -56,6 +57,7 @@ impl DesktopOptions {
             resizable: true,
             maximized: false,
             devtools: cfg!(debug_assertions),
+            disable_gpu: false,
             initial_path: "/".to_string(),
         }
     }
@@ -84,6 +86,11 @@ impl DesktopOptions {
 
     pub fn devtools(mut self, enabled: bool) -> Self {
         self.devtools = enabled;
+        self
+    }
+
+    pub fn disable_gpu(mut self, disabled: bool) -> Self {
+        self.disable_gpu = disabled;
         self
     }
 
@@ -217,7 +224,7 @@ impl App {
             .build(&event_loop)
             .map_err(|e| io::Error::other(format!("failed to create desktop window: {e}")))?;
 
-        let _webview = WebViewBuilder::new()
+        let mut wv_builder = WebViewBuilder::new()
             .with_asynchronous_custom_protocol(
                 DESKTOP_SCHEME.to_string(),
                 move |_id, request, responder| {
@@ -229,7 +236,30 @@ impl App {
                 },
             )
             .with_url(&start_url)
-            .with_devtools(options.devtools)
+            .with_devtools(options.devtools);
+        #[cfg(target_os = "windows")]
+        {
+            let mut disable_gpu = options.disable_gpu;
+            for arg in std::env::args().skip(1) {
+                if arg == "--disable-gpu" {
+                    disable_gpu = true;
+                } else if arg == "--enable-gpu" {
+                    disable_gpu = false;
+                }
+            }
+            if disable_gpu {
+                use wry::WebViewBuilderExtWindows;
+                let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
+                if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                    && !extra.trim().is_empty()
+                {
+                    args.push(' ');
+                    args.push_str(extra.trim());
+                }
+                wv_builder = wv_builder.with_additional_browser_args(args);
+            }
+        }
+        let _webview = wv_builder
             .build(&window)
             .map_err(|e| io::Error::other(format!("failed to initialize OS webview: {e}")))?;
 

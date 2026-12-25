@@ -23,6 +23,7 @@ pub struct PackOptions {
     pub height: f64,
     pub icon: Option<PathBuf>,
     pub no_tray: bool,
+    pub disable_gpu: bool,
 }
 
 impl Default for PackOptions {
@@ -43,6 +44,7 @@ impl Default for PackOptions {
             height: 720.0,
             icon: None,
             no_tray: false,
+            disable_gpu: false,
         }
     }
 }
@@ -62,6 +64,9 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--no-tray" {
             opts.no_tray = true;
+            i += 1;
+        } else if arg == "--disable-gpu" {
+            opts.disable_gpu = true;
             i += 1;
         } else if arg == "--icon" {
             let val = args
@@ -205,7 +210,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir <DIR>, --name <NAME>, --out <DIR>, --target <TRIPLE>, --no-build, --spa, --no-spa, --host <HOST>, --port/-p <PORT>, --desktop, --title <TITLE>, --width <PX>, --height <PX>, --icon <IMG>, --no-tray)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir <DIR>, --name <NAME>, --out <DIR>, --target <TRIPLE>, --no-build, --spa, --no-spa, --host <HOST>, --port/-p <PORT>, --desktop, --title <TITLE>, --width <PX>, --height <PX>, --icon <IMG>, --no-tray, --disable-gpu)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -872,6 +877,7 @@ pub fn render_desktop_main_rs(
     width: f64,
     height: f64,
     with_tray: bool,
+    disable_gpu: bool,
 ) -> String {
     let icon_sz = icon::RUNTIME_ICON_SIZE;
     let mut entries = String::new();
@@ -1004,20 +1010,63 @@ fn desktop_origin() -> &'static str {{
 
     let webview_build = if let Some(url) = remote_url {
         format!(
-            r#"    let _webview = WebViewBuilder::new()
-        .with_url({url:?})
-        .build(&window)?;"#
+            r#"    let mut wv_builder = WebViewBuilder::new()
+        .with_url({url:?});
+    #[cfg(target_os = "windows")]
+    if should_disable_gpu(DEFAULT_DISABLE_GPU) {{
+        use wry::WebViewBuilderExtWindows;
+        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
+        if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {{
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() {{
+                args.push(' ');
+                args.push_str(trimmed);
+            }}
+        }}
+        wv_builder = wv_builder.with_additional_browser_args(args);
+    }}
+    let _webview = wv_builder.build(&window)?;"#
         )
     } else {
         r#"    let start_url = format!("{}/", desktop_origin());
-    let _webview = WebViewBuilder::new()
+    let mut wv_builder = WebViewBuilder::new()
         .with_custom_protocol("sverust".to_string(), |_id, request| {
             serve_local(request.uri().path())
         })
-        .with_url(&start_url)
-        .build(&window)?;"#
+        .with_url(&start_url);
+    #[cfg(target_os = "windows")]
+    if should_disable_gpu(DEFAULT_DISABLE_GPU) {
+        use wry::WebViewBuilderExtWindows;
+        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
+        if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() {
+                args.push(' ');
+                args.push_str(trimmed);
+            }
+        }
+        wv_builder = wv_builder.with_additional_browser_args(args);
+    }
+    let _webview = wv_builder.build(&window)?;"#
             .to_string()
     };
+
+    let gpu_helper = format!(
+        r#"const DEFAULT_DISABLE_GPU: bool = {disable_gpu};
+
+fn should_disable_gpu(default_disable: bool) -> bool {{
+    let mut disable = default_disable;
+    for arg in std::env::args().skip(1) {{
+        if arg == "--disable-gpu" {{
+            disable = true;
+        }} else if arg == "--enable-gpu" {{
+            disable = false;
+        }}
+    }}
+    disable
+}}
+"#
+    );
 
     if with_tray {
         format!(
@@ -1038,6 +1087,9 @@ const WINDOW_HEIGHT: f64 = {height:?};
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = {icon_sz};
 
+{gpu_helper}"#
+        ) + &format!(
+            r#"
 #[derive(Debug)]
 enum UserEvent {{
     Tray(TrayIconEvent),
@@ -1137,6 +1189,7 @@ const WINDOW_HEIGHT: f64 = {height:?};
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = {icon_sz};
 
+{gpu_helper}
 {protocol_section}
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let event_loop = EventLoop::new();
@@ -1179,6 +1232,7 @@ pub fn write_desktop_wrapper_crate(
     height: f64,
     custom_icon: Option<&Path>,
     with_tray: bool,
+    disable_gpu: bool,
 ) -> Result<(), String> {
     let mut sorted = files.to_vec();
     sorted.sort_by(|a, b| a.url_path.cmp(&b.url_path));
@@ -1196,7 +1250,16 @@ pub fn write_desktop_wrapper_crate(
     .map_err(|e| format!("failed to write desktop wrapper Cargo.toml: {e}"))?;
     std::fs::write(
         src_dir.join("main.rs"),
-        render_desktop_main_rs(title, &sorted, remote_url, spa_fallback, width, height, with_tray),
+        render_desktop_main_rs(
+            title,
+            &sorted,
+            remote_url,
+            spa_fallback,
+            width,
+            height,
+            with_tray,
+            disable_gpu,
+        ),
     )
     .map_err(|e| format!("failed to write desktop wrapper src/main.rs: {e}"))?;
     Ok(())
@@ -1339,6 +1402,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             opts.height,
             custom_icon_resolved.as_deref(),
             with_tray,
+            opts.disable_gpu,
         )?;
     } else {
         write_wrapper_crate(
@@ -1561,6 +1625,9 @@ mod tests {
         .unwrap();
         assert_eq!(url_opts.icon, Some(PathBuf::from("logo.png")));
         assert!(url_opts.no_tray);
+        assert!(!url_opts.disable_gpu);
+        let gpu_opts = parse_pack_args(&args(&["https://example.com", "--desktop", "--disable-gpu"])).unwrap();
+        assert!(gpu_opts.disable_gpu);
         assert_eq!(name_from_url("http://192.168.1.50:3140/app").unwrap(), "app-192-168-1-50");
 
         let _ = std::fs::remove_dir_all(&dir);

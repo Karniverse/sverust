@@ -51,7 +51,8 @@ cargo sverust pack ./AriaNg.html --out ./out
 cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
 
 # Wrap any live http(s) website URL into a standalone desktop app window
-cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --out ./out
+# (add --disable-gpu if WebView2 turns blank/crashes on a GPU driver; runtime --disable-gpu / --enable-gpu also work)
+cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --disable-gpu --out ./out
 
 # Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
 cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
