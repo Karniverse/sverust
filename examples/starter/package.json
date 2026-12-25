@@ -1,0 +1,9 @@
+{
+  "name": "sverust-starter",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "svelte": "5.63.0"
+  }
+}

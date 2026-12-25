@@ -1,0 +1,12 @@
+{
+  "name": "sverust-spike-boa-svelte5",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "svelte": "5.63.0"
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "sverust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Server-rendered Svelte 5 applications on a native Rust + Axum server with a pure-Rust Boa worker pool."
+publish = false
+
+[features]
+default = ["boa"]
+boa = ["dep:boa_engine"]
+boa-intl = ["boa", "boa_engine/intl_bundled"]
+
+[dependencies]
+axum = "0.8"
+boa_engine = { version = "0.22.0", default-features = false, features = ["float16", "xsum"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "net", "sync", "signal", "macros", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+percent-encoding = "2"
