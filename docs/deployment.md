@@ -47,7 +47,11 @@ cargo sverust pack ../my-svelte-site/build --no-build --name my-site --out ./out
 cargo sverust pack ./AriaNg.html --out ./out
 
 # Wrap a folder or single self-contained .html into a standalone no-port desktop app window
-cargo sverust pack ./AriaNg.html --desktop --title "AriaNg" --out ./out
+# (default Sverust icon embedded in .exe, taskbar & tray; override with --icon png/jpg/ico/webp/bmp/gif)
+cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
+
+# Wrap any live http(s) website URL into a standalone desktop app window
+cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --out ./out
 
 # Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
 cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
@@ -55,7 +59,7 @@ cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out .
 
 > **Note on single `.html` mode:** Only that one `.html` file is embedded (mapped to `/`). Local relative assets or `<meta>`/JS redirects are not automatically scraped — if your app spans multiple local files, pass the folder instead.
 
-> **Note on `--desktop` mode:** Uses only `tao` + `wry` (no `axum`, `tokio`, `boa`, or open network port). On Windows release builds, `windows_subsystem = "windows"` suppresses the console window, and the custom origin is `http://sverust.localhost` so apps like AriaNg can reach LAN `http://` / `ws://` RPC endpoints without mixed-content blocking. Build desktop apps natively per OS (`--target *-musl` is rejected for `--desktop`).
+> **Note on `--desktop` mode:** Uses `tao` + `wry` (+ `tray-icon` unless `--no-tray`, and `winresource` on Windows for the `.exe` icon) — no `axum`, `tokio`, `boa`, or open network port. On Windows release builds, `windows_subsystem = "windows"` suppresses the console window, and the custom origin is `http://sverust.localhost` so apps like AriaNg can reach LAN `http://` / `ws://` RPC endpoints without mixed-content blocking. Build desktop apps natively per OS (`--target *-musl` is rejected for `--desktop`). Note that the Rust host process itself is ~2–3 MB RAM, while Task Manager groups Microsoft Edge WebView2 (Chromium) child processes under the app (~60–115 MB total depending on the page's JS).
 
 Features baked into the packed binary: `ETag` + `304 Not Modified`, `immutable` caching for `/_app/immutable/*` and `/assets/*` JS/CSS/fonts, clean URL resolution (`/about` → `/about/index.html` or `/about.html`), automatic SPA fallback (unless `404.html` exists; override with `--spa` / `--no-spa`), `HEAD` support, `nosniff`, and `-p`/`--port`/`--host`/`--addr` flags. Dynamic SvelteKit Node server builds (`build/index.js` without HTML files) are rejected cleanly with guidance to switch to `@sveltejs/adapter-static`.
 
