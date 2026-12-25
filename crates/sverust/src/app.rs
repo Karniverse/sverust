@@ -23,7 +23,7 @@ use crate::assets::{Assets, StaticDir, StaticDirManifest, StaticHtmlBundle};
 use crate::metadata::Metadata;
 use crate::page::Page;
 use crate::redirect::{RedirectKind, RedirectRule, build_location, validate_redirect};
-use crate::renderer::SsrWorkerPool;
+use crate::renderer::{DEFAULT_IDLE_TIMEOUT, SsrWorkerPool};
 use crate::revalidation::Revalidator;
 use crate::{PAGE_JSON_MEDIA_TYPE, REVALIDATION_PATH, SSR_STACK_SIZE};
 
@@ -169,6 +169,8 @@ pub struct App {
     layout_metadata: BTreeMap<String, Metadata>,
     default_client_cache: Duration,
     boa_workers: usize,
+    boa_idle_timeout: Duration,
+    runtime_threads: usize,
     page_concurrency: usize,
     page_queue_capacity: Option<usize>,
     page_queue_timeout: Duration,
@@ -185,6 +187,7 @@ pub struct App {
 impl App {
     pub fn new(default_locale: &str, assets: Assets) -> Self {
         let boa_workers = SsrWorkerPool::default_worker_count();
+        let runtime_threads = default_runtime_threads();
         let page_concurrency = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1);
@@ -200,6 +203,8 @@ impl App {
             layout_metadata: BTreeMap::new(),
             default_client_cache: Duration::ZERO,
             boa_workers,
+            boa_idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            runtime_threads,
             page_concurrency,
             page_queue_capacity: None,
             page_queue_timeout: Duration::from_secs(15),
@@ -269,6 +274,18 @@ impl App {
 
     pub fn with_boa_workers(mut self, count: usize) -> Self {
         self.boa_workers = count.max(1);
+        self
+    }
+
+    /// Retire idle Boa SSR workers after `timeout` to reclaim memory (`Duration::ZERO` disables).
+    pub fn with_boa_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.boa_idle_timeout = timeout;
+        self
+    }
+
+    /// Set the worker thread count for Sverust's built-in Tokio runtime (defaults to `1..=4`).
+    pub fn with_runtime_threads(mut self, count: usize) -> Self {
+        self.runtime_threads = count.max(1);
         self
     }
 
@@ -448,7 +465,11 @@ impl App {
                 supported_locales: self.supported_locales,
                 layout_metadata: self.layout_metadata,
                 default_client_cache: self.default_client_cache,
-                renderer: SsrWorkerPool::new(self.assets.server_js, self.boa_workers),
+                renderer: SsrWorkerPool::with_idle_timeout(
+                    self.assets.server_js,
+                    self.boa_workers,
+                    self.boa_idle_timeout,
+                ),
                 revalidator: self.revalidator,
                 static_html: if static_active {
                     self.static_html
@@ -747,7 +768,13 @@ impl App {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let rt_threads = std::env::var("SVERUST_RUNTIME_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(self.runtime_threads);
         let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(rt_threads)
             .enable_all()
             .thread_stack_size(SSR_STACK_SIZE)
             .build()?;
@@ -760,13 +787,27 @@ impl App {
     ///
     /// When embedding inside a custom Tokio runtime, configure worker threads with
     /// `.thread_stack_size(sverust::SSR_STACK_SIZE)`.
-    pub async fn serve_async_with_shutdown<F>(self, address: &str, shutdown: F) -> io::Result<()>
+    pub async fn serve_async_with_shutdown<F>(mut self, address: &str, shutdown: F) -> io::Result<()>
     where
         F: Future<Output = ()> + Send + 'static,
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let resolved_address = apply_addr_flags(address, &args)?;
         let address = resolved_address.as_str();
+
+        if let Ok(raw) = std::env::var("SVERUST_WORKERS") {
+            self.boa_workers = parse_positive_usize("SVERUST_WORKERS", &raw)?;
+        }
+        if let Ok(raw) = std::env::var("SVERUST_IDLE_TIMEOUT") {
+            self.boa_idle_timeout = Duration::from_secs(parse_u64("SVERUST_IDLE_TIMEOUT", &raw)?);
+        }
+        let (workers_flag, idle_flag) = parse_worker_flags(&args)?;
+        if let Some(w) = workers_flag {
+            self.boa_workers = w;
+        }
+        if let Some(secs) = idle_flag {
+            self.boa_idle_timeout = Duration::from_secs(secs);
+        }
 
         if let Some(dir) = prerender_arg() {
             let allow_fallback = address
@@ -792,6 +833,7 @@ impl App {
         let revalidator = self.revalidator();
         let shutdown_timeout = self.shutdown_timeout;
         let boa_workers = self.boa_workers;
+        let boa_idle_timeout = self.boa_idle_timeout;
         let build_id = self.effective_build_id();
         let bypass_static = std::env::var("SVERUST_STATIC_HTML").as_deref() == Ok("0");
         let embedded_count = if !bypass_static
@@ -820,7 +862,8 @@ impl App {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let bound_addr = listener.local_addr()?;
         println!(
-            "[sverust] Listening on http://{bound_addr} (public={public_url}, boa_workers={boa_workers}, static_html={})",
+            "[sverust] Listening on http://{bound_addr} (public={public_url}, boa_workers={boa_workers}, idle_timeout={}s, static_html={})",
+            boa_idle_timeout.as_secs(),
             embedded_count + dir_count
         );
 
@@ -930,6 +973,71 @@ fn prerender_arg() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn default_runtime_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 4))
+        .unwrap_or(1)
+}
+
+fn parse_positive_usize(label: &str, raw: &str) -> io::Result<usize> {
+    let n = raw.parse::<usize>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid `{label}` value `{raw}` (expected integer >= 1)"),
+        )
+    })?;
+    if n == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid `{label}` value `0` (expected integer >= 1)"),
+        ));
+    }
+    Ok(n)
+}
+
+fn parse_u64(label: &str, raw: &str) -> io::Result<u64> {
+    raw.parse::<u64>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid `{label}` value `{raw}` (expected integer >= 0)"),
+        )
+    })
+}
+
+fn parse_worker_flags(args: &[String]) -> io::Result<(Option<usize>, Option<u64>)> {
+    let mut workers = None;
+    let mut idle = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--workers" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing value for `--workers`")
+            })?;
+            workers = Some(parse_positive_usize("--workers", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--workers=") {
+            workers = Some(parse_positive_usize("--workers", val)?);
+            i += 1;
+        } else if arg == "--idle-timeout" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing value for `--idle-timeout`")
+            })?;
+            idle = Some(parse_u64("--idle-timeout", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--idle-timeout=") {
+            idle = Some(parse_u64("--idle-timeout", val)?);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    Ok((workers, idle))
 }
 
 fn parse_port(raw: &str) -> io::Result<u16> {
@@ -1156,10 +1264,29 @@ async fn revalidation_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_addr_flags;
+    use super::{apply_addr_flags, parse_worker_flags};
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn applies_worker_and_idle_flags() {
+        assert_eq!(parse_worker_flags(&args(&[])).unwrap(), (None, None));
+        assert_eq!(
+            parse_worker_flags(&args(&["--workers", "2", "--idle-timeout", "30"])).unwrap(),
+            (Some(2), Some(30))
+        );
+        assert_eq!(
+            parse_worker_flags(&args(&["--workers=4", "--idle-timeout=0"])).unwrap(),
+            (Some(4), Some(0))
+        );
+        assert_eq!(
+            parse_worker_flags(&args(&["--", "--workers", "9"])).unwrap(),
+            (None, None)
+        );
+        assert!(parse_worker_flags(&args(&["--workers", "0"])).is_err());
+        assert!(parse_worker_flags(&args(&["--idle-timeout", "bad"])).is_err());
     }
 
     #[test]

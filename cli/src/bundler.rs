@@ -393,6 +393,12 @@ fn generate_routes_rs(manifest: &AppManifest, cfg: &Config) -> String {
         "    app = app.static_html_enabled({});\n",
         cfg.static_html
     ));
+    if let Some(workers) = cfg.server.workers {
+        rs.push_str(&format!(
+            "    app = app.with_boa_workers({});\n",
+            workers.max(1)
+        ));
+    }
     if !cfg.i18n.supported_locales.is_empty() {
         let items: Vec<String> = cfg
             .i18n

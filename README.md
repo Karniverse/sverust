@@ -53,14 +53,17 @@ cargo run --manifest-path ../../cli/Cargo.toml -- build
 
 Then run the built executable (`../../target/release/sverust-starter`) and open `http://127.0.0.1:3100`.
 
-Override the listen address or port at launch with flags (precedence: flags > `SVERUST_ADDR` > `.sverust.config`):
+Override the listen address, port, or memory/worker tuning at launch (precedence: flags > env vars > `.sverust.config`):
 
 ```sh
 ./sverust-starter --port 8080
 ./sverust-starter -p 8080 --host 0.0.0.0
 ./sverust-starter --addr 127.0.0.1:9000
+./sverust-starter --workers 2 --idle-timeout 120   # 0 keeps Boa warm forever
 cargo sverust dev --port 8080
 ```
+
+Defaults prioritize the lowest possible memory footprint: **1 lazy Boa worker** (reclaims parser garbage via `boa_engine::gc::force_collect()` and retires after **60s idle**), plus a built-in Tokio runtime capped to `1..=4` worker threads (`SVERUST_RUNTIME_THREADS` overrides).
 
 ## Engine Choice (Boa Default, No V8 Needed Yet)
 

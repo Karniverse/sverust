@@ -275,12 +275,48 @@ fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
         } else if arg.starts_with("--host=") || arg.starts_with("--addr=") {
             opts.server_args.push(arg.to_string());
             i += 1;
+        } else if arg == "--workers" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--workers`".to_string())?;
+            let n: usize = val
+                .parse()
+                .map_err(|_| format!("invalid `--workers` value `{val}` (expected integer >= 1)"))?;
+            if n == 0 {
+                return Err("invalid `--workers` value `0` (expected integer >= 1)".into());
+            }
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--workers=") {
+            let n: usize = val
+                .parse()
+                .map_err(|_| format!("invalid `--workers` value `{val}` (expected integer >= 1)"))?;
+            if n == 0 {
+                return Err("invalid `--workers` value `0` (expected integer >= 1)".into());
+            }
+            opts.server_args.push(arg.to_string());
+            i += 1;
+        } else if arg == "--idle-timeout" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--idle-timeout`".to_string())?;
+            val.parse::<u64>()
+                .map_err(|_| format!("invalid `--idle-timeout` value `{val}` (expected integer seconds >= 0)"))?;
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--idle-timeout=") {
+            val.parse::<u64>()
+                .map_err(|_| format!("invalid `--idle-timeout` value `{val}` (expected integer seconds >= 0)"))?;
+            opts.server_args.push(arg.to_string());
+            i += 1;
         } else if arg == "--" {
             opts.server_args.extend(args[i + 1..].iter().cloned());
             break;
         } else {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --port/-p, --host, --addr)"
+                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --port/-p, --host, --addr, --workers, --idle-timeout)"
             ));
         }
     }
@@ -465,6 +501,7 @@ fn main() -> ExitCode {
             println!("  new [name]         Scaffold a new Sverust application");
             println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
             println!("                     Options: --no-watch, --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
+            println!("                              --workers <N>, --idle-timeout <SECS>");
             println!("  build              Bundle, generate static HTML, and compile release binary");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
@@ -493,21 +530,23 @@ mod tests {
 
     #[test]
     fn parses_dev_flags_and_rejects_bad_input() {
-        let opts = parse_dev_args(&args(&["--no-watch", "-p", "8080", "--host", "0.0.0.0"])).unwrap();
+        let opts = parse_dev_args(&args(&["--no-watch", "-p", "8080", "--host", "0.0.0.0", "--workers", "2", "--idle-timeout", "30"])).unwrap();
         assert_eq!(
             opts,
             DevOptions {
                 watch: false,
-                server_args: args(&["-p", "8080", "--host", "0.0.0.0"]),
+                server_args: args(&["-p", "8080", "--host", "0.0.0.0", "--workers", "2", "--idle-timeout", "30"]),
             }
         );
 
-        let eq = parse_dev_args(&args(&["--port=4567", "--addr=127.0.0.1:4567"])).unwrap();
+        let eq = parse_dev_args(&args(&["--port=4567", "--addr=127.0.0.1:4567", "--workers=3", "--idle-timeout=0"])).unwrap();
         assert!(eq.watch);
-        assert_eq!(eq.server_args, args(&["--port=4567", "--addr=127.0.0.1:4567"]));
+        assert_eq!(eq.server_args, args(&["--port=4567", "--addr=127.0.0.1:4567", "--workers=3", "--idle-timeout=0"]));
 
         assert!(parse_dev_args(&args(&["--port"])).is_err());
         assert!(parse_dev_args(&args(&["--port", "nope"])).is_err());
+        assert!(parse_dev_args(&args(&["--workers", "0"])).is_err());
+        assert!(parse_dev_args(&args(&["--idle-timeout", "abc"])).is_err());
         assert!(parse_dev_args(&args(&["--wat"])).is_err());
     }
 }

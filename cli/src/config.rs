@@ -21,6 +21,8 @@ pub struct ServerConfig {
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default)]
+    pub workers: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +63,7 @@ impl Default for ServerConfig {
         Self {
             host: default_host(),
             port: default_port(),
+            workers: None,
         }
     }
 }
