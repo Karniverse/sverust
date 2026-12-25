@@ -170,6 +170,18 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
     }
     println!("  [OK] node_modules/svelte and node_modules/esbuild present");
 
+    let has_zig = find_tool_on_path(if cfg!(windows) { &["zig.exe", "zig"] } else { &["zig"] }).is_some();
+    let has_zigbuild = find_tool_on_path(if cfg!(windows) {
+        &["cargo-zigbuild.exe", "cargo-zigbuild"]
+    } else {
+        &["cargo-zigbuild"]
+    })
+    .is_some();
+    println!(
+        "  [{}] optional cross-compile (cargo-zigbuild={has_zigbuild}, zig={has_zig})",
+        if has_zig && has_zigbuild { "OK" } else { "--" }
+    );
+
     let svelte_check = local_bin(root, "svelte-check").is_some();
     let tsc = local_bin(root, "tsc").is_some();
     println!(
@@ -651,6 +663,32 @@ fn parse_build_target(args: &[String]) -> Result<Option<String>, String> {
     Ok(target)
 }
 
+fn find_tool_on_path(candidates: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in candidates {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn should_use_zigbuild(target_triple: &str) -> bool {
+    // Only auto-switch to zigbuild for Linux/non-host targets when both tools exist.
+    let has_zig =
+        find_tool_on_path(if cfg!(windows) { &["zig.exe", "zig"] } else { &["zig"] }).is_some();
+    let has_zigbuild = find_tool_on_path(if cfg!(windows) {
+        &["cargo-zigbuild.exe", "cargo-zigbuild"]
+    } else {
+        &["cargo-zigbuild"]
+    })
+    .is_some();
+    has_zig && has_zigbuild && target_triple.contains("linux")
+}
+
 fn find_bundled_rust_lld() -> Option<PathBuf> {
     let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output().ok()?;
     if !sysroot_out.status.success() {
@@ -709,30 +747,36 @@ fn cmd_build(root: &Path, target: Option<&str>) -> Result<(), String> {
             }
         }
 
+        let use_zigbuild = should_use_zigbuild(target_triple);
         let mut cmd = Command::new("cargo");
-        cmd.args(["build", "--release", "--target", target_triple])
-            .current_dir(root);
-
-        // Automatically use bundled rust-lld for *-musl when user has no linker env override.
-        if target_triple.ends_with("-musl") {
-            let env_key = format!(
-                "CARGO_TARGET_{}_LINKER",
-                target_triple.to_ascii_uppercase().replace('-', "_")
-            );
-            if std::env::var_os(&env_key).is_none()
-                && let Some(lld) = find_bundled_rust_lld()
-            {
-                println!("[sverust] Using bundled rust-lld for `{target_triple}`");
-                cmd.env(env_key, lld);
+        if use_zigbuild {
+            println!("[sverust] Using `cargo zigbuild` for `{target_triple}`");
+            cmd.args(["zigbuild", "--release", "--target", target_triple]);
+        } else {
+            cmd.args(["build", "--release", "--target", target_triple]);
+            // Automatically use bundled rust-lld for *-musl when user has no linker env override.
+            if target_triple.ends_with("-musl") {
+                let env_key = format!(
+                    "CARGO_TARGET_{}_LINKER",
+                    target_triple.to_ascii_uppercase().replace('-', "_")
+                );
+                if std::env::var_os(&env_key).is_none()
+                    && let Some(lld) = find_bundled_rust_lld()
+                {
+                    println!("[sverust] Using bundled rust-lld for `{target_triple}`");
+                    cmd.env(env_key, lld);
+                }
             }
         }
+        cmd.current_dir(root);
 
         let status = cmd
             .status()
             .map_err(|e| format!("cross-compile cargo build failed: {e}"))?;
         if !status.success() {
+            let sub = if use_zigbuild { "zigbuild" } else { "build" };
             return Err(format!(
-                "`cargo build --release --target {target_triple}` exited with {status}"
+                "`cargo {sub} --release --target {target_triple}` exited with {status}"
             ));
         }
         let final_bin = find_built_binary_for_target(root, &bin_name, "release", Some(target_triple))?;

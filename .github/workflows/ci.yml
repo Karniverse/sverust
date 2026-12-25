@@ -16,11 +16,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: Swatinem/rust-cache@v2
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run library and CLI tests
+        run: cargo test -p sverust -p cargo-sverust
       - name: Check docs
         run: cargo doc --no-deps -p sverust -p cargo-sverust
+      - name: Bundle and check starter example
+        working-directory: examples/starter
+        shell: bash
+        run: |
+          npm ci
+          cargo run --manifest-path ../../cli/Cargo.toml -- bundle
+          cargo check
 
   cross-check:
     name: Cross-check static musl targets

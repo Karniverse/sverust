@@ -721,3 +721,39 @@ fn rejects_reserved_public_asset_path() {
         .unwrap_err();
     assert!(err.to_string().contains("reserved"));
 }
+
+#[tokio::test]
+async fn client_chunks_served_with_immutable_headers() {
+    const CHUNKS: &[PublicAsset] = &[PublicAsset {
+        path: "/assets/sverust-v1-chunk-abc123.js",
+        bytes: b"export const ok = true;",
+        content_type: "text/javascript; charset=utf-8",
+    }];
+    let router = App::new("en", ASSETS)
+        .with_client_chunks(CHUNKS)
+        .try_into_router(base_url())
+        .unwrap();
+
+    let resp = router
+        .oneshot(
+            Request::get("/assets/sverust-v1-chunk-abc123.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/javascript; charset=utf-8"
+    );
+    assert!(
+        resp.headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    assert_eq!(body_string(resp).await, "export const ok = true;");
+}

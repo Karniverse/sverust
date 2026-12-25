@@ -111,5 +111,4 @@ Sverust defaults to pure-Rust `boa_engine` with reused per-thread contexts. Beca
 
 ## Roadmap
 
-- Route-level code splitting for `client.js`
 - Optional `v8` backend (`default-features = false, features = ["v8"]`) only if JS-heavy workloads require it

@@ -16,7 +16,7 @@ Install the targets once:
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 ```
 
-Cross-compile in one command (runs static HTML generation on the host first and automatically uses bundled `rust-lld` for `*-musl` targets when no `CARGO_TARGET_*_LINKER` is set):
+Cross-compile in one command (auto-uses `cargo zigbuild` when `zig` + `cargo-zigbuild` are installed so C crates like `ring`/SQLite work natively on Windows; otherwise falls back to `cargo build` + bundled `rust-lld` for pure-Rust `*-musl` targets):
 
 ```sh
 cargo sverust build --target x86_64-unknown-linux-musl

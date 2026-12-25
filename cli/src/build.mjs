@@ -39,6 +39,13 @@ function sveltePlugin(generate, cssChunks) {
 
 await fs.mkdir(publicAssetsDir, { recursive: true });
 
+// Remove stale hashed JS chunks from previous builds so they are not embedded.
+for (const entry of await fs.readdir(publicAssetsDir)) {
+  if (entry.endsWith('.js')) {
+    await fs.rm(path.join(publicAssetsDir, entry), { force: true });
+  }
+}
+
 const serverCss = [];
 const clientCss = [];
 
@@ -57,16 +64,23 @@ await esbuild.build({
   logLevel: 'warning',
 });
 
-await esbuild.build({
-  entryPoints: [path.join(distDir, 'client-entry.js')],
+// Route-level code splitting: all chunks live flat under dist/public/assets/ with
+// content hashes and the reserved `sverust-v1-` prefix so relative ESM imports
+// resolve verbatim and every chunk is embedded into the single Rust binary.
+const clientBuild = await esbuild.build({
+  entryPoints: { client: path.join(distDir, 'client-entry.js') },
   bundle: true,
+  splitting: true,
+  metafile: true,
   platform: 'browser',
   mainFields: ['svelte', 'browser', 'module', 'main'],
   conditions: ['svelte', 'browser', 'default'],
   format: 'esm',
   target: ['es2022'],
   minify,
-  outfile: path.join(publicAssetsDir, 'client.js'),
+  entryNames: 'sverust-v1-[name]-[hash]',
+  chunkNames: 'sverust-v1-chunk-[hash]',
+  outdir: publicAssetsDir,
   plugins: [sveltePlugin('client', clientCss)],
   logLevel: 'warning',
 });
@@ -75,9 +89,39 @@ const baseCss = await fs.readFile(path.join(root, 'app', 'style.css'), 'utf8');
 const combinedCss = [baseCss, ...clientCss].join('\n');
 await fs.writeFile(path.join(publicAssetsDir, 'style.css'), combinedCss, 'utf8');
 
+const outputs = Object.entries(clientBuild.metafile?.outputs ?? {}).filter(([outPath]) =>
+  outPath.endsWith('.js')
+);
+let entryFile = '';
+const chunkFiles = [];
+let totalClientBytes = 0;
+let entryBytes = 0;
+
+for (const [outPath, info] of outputs) {
+  const file = path.basename(outPath);
+  const size = info.bytes ?? (await fs.stat(path.join(publicAssetsDir, file))).size;
+  totalClientBytes += size;
+  if (info.entryPoint && file.startsWith('sverust-v1-client-')) {
+    entryFile = file;
+    entryBytes = size;
+  } else {
+    chunkFiles.push(file);
+  }
+}
+chunkFiles.sort();
+
+if (!entryFile) {
+  throw new Error('Could not locate compiled client entry chunk (sverust-v1-client-*.js)');
+}
+
+await fs.writeFile(
+  path.join(distDir, 'client-manifest.json'),
+  JSON.stringify({ entry: entryFile, chunks: chunkFiles }, null, 2),
+  'utf8'
+);
+
 const sStat = await fs.stat(path.join(distDir, 'server.js'));
-const cStat = await fs.stat(path.join(publicAssetsDir, 'client.js'));
 const cssStat = await fs.stat(path.join(publicAssetsDir, 'style.css'));
 console.log(
-  `[sverust] Built (${mode}): server.js=${sStat.size}B client.js=${cStat.size}B style.css=${cssStat.size}B`
+  `[sverust] Built (${mode}): server.js=${sStat.size}B client_entry=${entryBytes}B chunks=${chunkFiles.length} (${totalClientBytes}B total) style.css=${cssStat.size}B`
 );

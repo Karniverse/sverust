@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-sverust"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "sverust"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "axum",
  "boa_engine",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "sverust-starter"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "axum",
  "serde",
