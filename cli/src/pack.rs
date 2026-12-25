@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PackOptions {
     pub path: PathBuf,
     pub dir: Option<PathBuf>,
@@ -16,6 +16,10 @@ pub struct PackOptions {
     pub spa: Option<bool>,
     pub default_host: String,
     pub default_port: u16,
+    pub desktop: bool,
+    pub title: Option<String>,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl Default for PackOptions {
@@ -30,6 +34,10 @@ impl Default for PackOptions {
             spa: None,
             default_host: "127.0.0.1".to_string(),
             default_port: 3100,
+            desktop: false,
+            title: None,
+            width: 1024.0,
+            height: 720.0,
         }
     }
 }
@@ -44,11 +52,57 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
         if arg == "--no-build" {
             opts.no_build = true;
             i += 1;
+        } else if arg == "--desktop" {
+            opts.desktop = true;
+            i += 1;
         } else if arg == "--spa" {
             opts.spa = Some(true);
             i += 1;
         } else if arg == "--no-spa" {
             opts.spa = Some(false);
+            i += 1;
+        } else if arg == "--title" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--title`".to_string())?;
+            opts.title = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--title=") {
+            opts.title = Some(val.to_string());
+            i += 1;
+        } else if arg == "--width" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--width`".to_string())?;
+            opts.width = val
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| format!("invalid `--width` value `{val}`"))?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--width=") {
+            opts.width = val
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| format!("invalid `--width` value `{val}`"))?;
+            i += 1;
+        } else if arg == "--height" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--height`".to_string())?;
+            opts.height = val
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| format!("invalid `--height` value `{val}`"))?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--height=") {
+            opts.height = val
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| format!("invalid `--height` value `{val}`"))?;
             i += 1;
         } else if arg == "--dir" {
             let val = args
@@ -131,7 +185,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [path], --dir <DIR>, --name <NAME>, --out <DIR>, --target <TRIPLE>, --no-build, --spa, --no-spa, --host <HOST>, --port/-p <PORT>)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir-or-single.html], --dir <DIR>, --name <NAME>, --out <DIR>, --target <TRIPLE>, --no-build, --spa, --no-spa, --host <HOST>, --port/-p <PORT>, --desktop, --title <TITLE>, --width <PX>, --height <PX>)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -693,58 +747,354 @@ pub fn write_wrapper_crate(
     Ok(())
 }
 
+pub fn collect_single_html(file_path: &Path) -> Result<Vec<PackedFile>, String> {
+    let is_html = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    if !is_html {
+        return Err(format!(
+            "`{}` is not an `.html`/`.htm` file (pass a folder or a single self-contained `.html` file)",
+            file_path.display()
+        ));
+    }
+    let bytes = std::fs::read(file_path)
+        .map_err(|e| format!("failed to read `{}`: {e}", file_path.display()))?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(vec![PackedFile {
+        url_path: "/index.html".to_string(),
+        abs_path: to_clean_abs_string(file_path),
+        content_type: "text/html; charset=utf-8",
+        cache_control: "public, max-age=0, must-revalidate",
+        etag: format!("\"{hex}\""),
+        size: bytes.len() as u64,
+    }])
+}
+
+pub fn render_desktop_cargo_toml(bin_name: &str) -> String {
+    format!(
+        r#"[workspace]
+
+[package]
+name = {bin_name:?}
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+"#
+    )
+}
+
+pub fn render_desktop_main_rs(
+    title: &str,
+    files: &[PackedFile],
+    spa_fallback: bool,
+    width: f64,
+    height: f64,
+) -> String {
+    let mut entries = String::new();
+    for f in files {
+        let _ = writeln!(
+            entries,
+            "    StaticAsset {{ path: {:?}, bytes: include_bytes!({:?}), content_type: {:?}, cache_control: {:?} }},",
+            f.url_path, f.abs_path, f.content_type, f.cache_control
+        );
+    }
+
+    format!(
+        r#"// @generated by cargo-sverust pack --desktop
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::borrow::Cow;
+use tao::dpi::LogicalSize;
+use tao::event::{{Event, WindowEvent}};
+use tao::event_loop::{{ControlFlow, EventLoop}};
+use tao::window::WindowBuilder;
+use wry::http::{{Response, StatusCode, header}};
+use wry::WebViewBuilder;
+
+struct StaticAsset {{
+    path: &'static str,
+    bytes: &'static [u8],
+    content_type: &'static str,
+    cache_control: &'static str,
+}}
+
+const SPA_FALLBACK: bool = {spa_fallback};
+const WINDOW_TITLE: &str = {title:?};
+const WINDOW_WIDTH: f64 = {width:?};
+const WINDOW_HEIGHT: f64 = {height:?};
+
+const ASSETS: &[StaticAsset] = &[
+{entries}];
+
+fn find_exact(path: &str) -> Option<&'static StaticAsset> {{
+    ASSETS.binary_search_by_key(&path, |a| a.path).ok().map(|i| &ASSETS[i])
+}}
+
+fn percent_decode(input: &str) -> String {{
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {{
+        if bytes[i] == b'%' && i + 2 < bytes.len() {{
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {{
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }}
+        }}
+        out.push(bytes[i]);
+        i += 1;
+    }}
+    String::from_utf8_lossy(&out).into_owned()
+}}
+
+fn hex_val(b: u8) -> Option<u8> {{
+    match b {{
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }}
+}}
+
+fn has_file_extension(path: &str) -> bool {{
+    path.rsplit('/').next().is_some_and(|seg| seg.contains('.'))
+}}
+
+fn asset_response(asset: &'static StaticAsset, status: StatusCode) -> Response<Cow<'static, [u8]>> {{
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, asset.content_type)
+        .header(header::CACHE_CONTROL, asset.cache_control)
+        .header("x-content-type-options", "nosniff")
+        .body(Cow::Borrowed(asset.bytes))
+        .unwrap()
+}}
+
+fn serve_local(raw_path: &str) -> Response<Cow<'static, [u8]>> {{
+    let decoded = percent_decode(raw_path);
+    let path = if decoded.is_empty() {{ "/" }} else {{ decoded.as_str() }};
+
+    if let Some(asset) = find_exact(path) {{
+        return asset_response(asset, StatusCode::OK);
+    }}
+    if path == "/" {{
+        if let Some(asset) = find_exact("/index.html") {{
+            return asset_response(asset, StatusCode::OK);
+        }}
+    }} else if path.ends_with('/') {{
+        let candidate = format!("{{path}}index.html");
+        if let Some(asset) = find_exact(&candidate) {{
+            return asset_response(asset, StatusCode::OK);
+        }}
+    }} else {{
+        let nested = format!("{{path}}/index.html");
+        if let Some(asset) = find_exact(&nested) {{
+            return asset_response(asset, StatusCode::OK);
+        }}
+        let html = format!("{{path}}.html");
+        if let Some(asset) = find_exact(&html) {{
+            return asset_response(asset, StatusCode::OK);
+        }}
+    }}
+    if SPA_FALLBACK && !has_file_extension(path) {{
+        if let Some(asset) = find_exact("/index.html") {{
+            return asset_response(asset, StatusCode::OK);
+        }}
+    }}
+    if let Some(asset) = find_exact("/404.html").or_else(|| find_exact("/404/index.html")) {{
+        return asset_response(asset, StatusCode::NOT_FOUND);
+    }}
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Cow::Borrowed(&b"Not Found"[..]))
+        .unwrap()
+}}
+
+fn desktop_origin() -> &'static str {{
+    if cfg!(any(target_os = "windows", target_os = "android")) {{
+        "http://sverust.localhost"
+    }} else {{
+        "sverust://localhost"
+    }}
+}}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {{
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
+        .build(&event_loop)?;
+
+    let start_url = format!("{{}}/", desktop_origin());
+    let _webview = WebViewBuilder::new()
+        .with_custom_protocol("sverust".to_string(), |_id, request| {{
+            serve_local(request.uri().path())
+        }})
+        .with_url(&start_url)
+        .build(&window)?;
+
+    event_loop.run(move |event, _, control_flow| {{
+        *control_flow = ControlFlow::Wait;
+        if let Event::WindowEvent {{
+            event: WindowEvent::CloseRequested,
+            ..
+        }} = event
+        {{
+            *control_flow = ControlFlow::Exit;
+        }} else {{
+            let _ = (&window, &_webview);
+        }}
+    }});
+}}
+"#
+    )
+}
+
+pub fn write_desktop_wrapper_crate(
+    crate_dir: &Path,
+    bin_name: &str,
+    title: &str,
+    files: &[PackedFile],
+    spa_fallback: bool,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let mut sorted = files.to_vec();
+    sorted.sort_by(|a, b| a.url_path.cmp(&b.url_path));
+
+    let src_dir = crate_dir.join("src");
+    std::fs::create_dir_all(&src_dir)
+        .map_err(|e| format!("failed to create `{}`: {e}", src_dir.display()))?;
+    std::fs::write(crate_dir.join("Cargo.toml"), render_desktop_cargo_toml(bin_name))
+        .map_err(|e| format!("failed to write desktop wrapper Cargo.toml: {e}"))?;
+    std::fs::write(
+        src_dir.join("main.rs"),
+        render_desktop_main_rs(title, &sorted, spa_fallback, width, height),
+    )
+    .map_err(|e| format!("failed to write desktop wrapper src/main.rs: {e}"))?;
+    Ok(())
+}
+
 pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
-    let project_dir = if opts.path.is_absolute() {
+    let input_path = if opts.path.is_absolute() {
         opts.path.clone()
     } else {
         cwd.join(&opts.path)
     };
-    if !project_dir.is_dir() {
-        return Err(format!("path `{}` is not a directory", project_dir.display()));
+    if !input_path.exists() {
+        return Err(format!("path `{}` does not exist", input_path.display()));
     }
 
-    let pkg_json = read_package_json(&project_dir)?;
-    let has_build_script = pkg_json
-        .as_ref()
-        .and_then(|v| v.get("scripts"))
-        .and_then(|s| s.get("build"))
-        .and_then(|b| b.as_str())
-        .is_some();
-
-    if !opts.no_build && has_build_script && opts.dir.is_none() {
-        let preferred = pm::detect_project_pm(&project_dir);
-        let available = pm::detect_installed_pms();
-        let chosen = match pm::default_choice(&available, preferred) {
-            pm::PmChoice::Use(tool) => tool,
-            pm::PmChoice::Skip => {
-                return Err("no JS package manager found on PATH to run `build` (pass --no-build with an already-built directory)".into());
-            }
-        };
-        pm::run_build_script(&project_dir, chosen)?;
+    if opts.desktop
+        && let Some(target_triple) = opts.target.as_deref()
+        && target_triple.contains("musl")
+    {
+        return Err(format!(
+            "`--desktop` cannot cross-compile to `{target_triple}` (desktop OS WebViews require native GUI libraries such as WebView2 on Windows, WebKitGTK on Linux, or WKWebView on macOS)"
+        ));
     }
 
-    let static_dir = detect_static_dir(&project_dir, opts.dir.as_deref(), pkg_json.is_some())?;
-    let files = collect_packed_files(&static_dir)?;
+    let (files, source_label, spa_fallback, bin_name) = if input_path.is_file() {
+        if opts.dir.is_some() {
+            return Err("`--dir` cannot be used when packing a single `.html` file directly".into());
+        }
+        println!(
+            "[sverust] Single-file mode: embedding ONLY `{}` at `/` (must be self-contained; pass a folder if it references local files or redirects).",
+            input_path.display()
+        );
+        let files = collect_single_html(&input_path)?;
+        let stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("packed-app");
+        let name = opts
+            .name
+            .as_deref()
+            .map(sanitize_crate_name)
+            .unwrap_or_else(|| sanitize_crate_name(stem));
+        (files, input_path.display().to_string(), opts.spa.unwrap_or(false), name)
+    } else {
+        let project_dir = input_path;
+        let pkg_json = read_package_json(&project_dir)?;
+        let has_build_script = pkg_json
+            .as_ref()
+            .and_then(|v| v.get("scripts"))
+            .and_then(|s| s.get("build"))
+            .and_then(|b| b.as_str())
+            .is_some();
+
+        if !opts.no_build && has_build_script && opts.dir.is_none() {
+            let preferred = pm::detect_project_pm(&project_dir);
+            let available = pm::detect_installed_pms();
+            let chosen = match pm::default_choice(&available, preferred) {
+                pm::PmChoice::Use(tool) => tool,
+                pm::PmChoice::Skip => {
+                    return Err("no JS package manager found on PATH to run `build` (pass --no-build with an already-built directory)".into());
+                }
+            };
+            pm::run_build_script(&project_dir, chosen)?;
+        }
+
+        let static_dir = detect_static_dir(&project_dir, opts.dir.as_deref(), pkg_json.is_some())?;
+        let files = collect_packed_files(&static_dir)?;
+        let spa_fallback = infer_spa_mode(&files, opts.spa);
+        let bin_name = resolve_bin_name(&project_dir, pkg_json.as_ref(), opts.name.as_deref());
+        (files, static_dir.display().to_string(), spa_fallback, bin_name)
+    };
+
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
-    let spa_fallback = infer_spa_mode(&files, opts.spa);
-    let bin_name = resolve_bin_name(&project_dir, pkg_json.as_ref(), opts.name.as_deref());
+    let mode_label = if opts.desktop { "desktop (no network port)" } else { "zero-JS HTTP server" };
 
     println!(
-        "[sverust] Packing {} file(s) ({:.1} KB raw) from `{}` (spa={spa_fallback}, name=`{bin_name}`)",
+        "[sverust] Packing {} file(s) ({:.1} KB raw) from `{source_label}` (mode={mode_label}, spa={spa_fallback}, name=`{bin_name}`)",
         files.len(),
         (total_bytes as f64) / 1024.0,
-        static_dir.display()
     );
 
-    let crate_dir = std::env::temp_dir().join("sverust-pack").join(&bin_name);
-    write_wrapper_crate(
-        &crate_dir,
-        &bin_name,
-        &files,
-        spa_fallback,
-        &opts.default_host,
-        opts.default_port,
-    )?;
+    let crate_dir_name = if opts.desktop {
+        format!("{bin_name}-desktop")
+    } else {
+        bin_name.clone()
+    };
+    let crate_dir = std::env::temp_dir().join("sverust-pack").join(&crate_dir_name);
+    if opts.desktop {
+        let title = opts.title.as_deref().unwrap_or(&bin_name);
+        write_desktop_wrapper_crate(
+            &crate_dir,
+            &bin_name,
+            title,
+            &files,
+            spa_fallback,
+            opts.width,
+            opts.height,
+        )?;
+    } else {
+        write_wrapper_crate(
+            &crate_dir,
+            &bin_name,
+            &files,
+            spa_fallback,
+            &opts.default_host,
+            opts.default_port,
+        )?;
+    }
 
     let mut cmd = Command::new("cargo");
     let use_zigbuild = opts
@@ -807,7 +1157,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
         built_bin
     };
 
-    println!("[sverust] Pack complete for `{bin_name}` (zero-JS static binary, no modifications made to source project).");
+    println!("[sverust] Pack complete for `{bin_name}` ({mode_label}, no modifications made to source).");
     crate::print_final_binary(&final_bin);
     Ok(())
 }
@@ -914,6 +1264,38 @@ mod tests {
         std::fs::write(dir.join("package.json"), "\u{feff}{\"name\":\"@demo/bom-site\"}").unwrap();
         let pkg = read_package_json(&dir).unwrap().unwrap();
         assert_eq!(pkg["name"].as_str(), Some("@demo/bom-site"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn packs_single_self_contained_html_at_root() {
+        let dir = temp_dir("single-html");
+        let html = dir.join("AriaNg.html");
+        std::fs::write(&html, "<!doctype html><title>AriaNg</title>").unwrap();
+        let files = collect_single_html(&html).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].url_path, "/index.html");
+        assert_eq!(files[0].content_type, "text/html; charset=utf-8");
+
+        let txt = dir.join("note.txt");
+        std::fs::write(&txt, "hi").unwrap();
+        assert!(collect_single_html(&txt).is_err());
+
+        let opts = parse_pack_args(&args(&[
+            "AriaNg.html",
+            "--desktop",
+            "--title",
+            "AriaNg",
+            "--width",
+            "1280",
+            "--height=800",
+        ]))
+        .unwrap();
+        assert!(opts.desktop);
+        assert_eq!(opts.title.as_deref(), Some("AriaNg"));
+        assert_eq!((opts.width, opts.height), (1280.0, 800.0));
+        assert!(parse_pack_args(&args(&["--width", "0"])).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -48,9 +48,10 @@ rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 cargo sverust build --target x86_64-unknown-linux-musl
 cargo sverust build --target aarch64-unknown-linux-musl
 
-# Pack an existing static Svelte / Vite / SvelteKit (adapter-static) app into a zero-JS single binary
-# (zero edits to the original project; no Boa JS engine linked)
+# Pack a static Svelte / Vite / SvelteKit folder or single self-contained .html file
+# (zero edits to the source; no Boa JS engine linked; add --desktop for a no-port app window)
 cargo sverust pack ../my-sveltekit-site --out ./out
+cargo sverust pack ./AriaNg.html --desktop --title "AriaNg" --out ./out
 cargo sverust pack ../my-vite-app --target aarch64-unknown-linux-musl --out ./out
 ```
 

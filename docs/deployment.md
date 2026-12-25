@@ -32,9 +32,9 @@ cargo install cargo-zigbuild
 cargo sverust doctor
 ```
 
-## Packing Existing Static Svelte / SvelteKit Sites (`cargo sverust pack`)
+## Packing Existing Static Sites or Single HTML Files (`cargo sverust pack`)
 
-Turn an existing static Svelte, Vite, or SvelteKit (`@sveltejs/adapter-static`) project into a single zero-JS binary **without modifying a single file in that project** (no Boa JS engine is linked):
+Turn an existing static Svelte, Vite, or SvelteKit (`@sveltejs/adapter-static`) folder — or a **single self-contained `.html` file** (like AriaNg AllInOne) — into one binary **without modifying the source**:
 
 ```sh
 # Auto-runs npm/bun/pnpm/yarn build, detects build/ or dist/, compiles in a temp workspace
@@ -43,9 +43,19 @@ cargo sverust pack ../my-svelte-site --out ./out
 # Skip running build and point directly at an existing output folder
 cargo sverust pack ../my-svelte-site/build --no-build --name my-site --out ./out
 
-# Cross-compile straight to Orange Pi Zero 2W / Linux VPS
+# Pack a single self-contained .html file (served at /; must NOT rely on missing local files)
+cargo sverust pack ./AriaNg.html --out ./out
+
+# Wrap a folder or single self-contained .html into a standalone no-port desktop app window
+cargo sverust pack ./AriaNg.html --desktop --title "AriaNg" --out ./out
+
+# Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
 cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
 ```
+
+> **Note on single `.html` mode:** Only that one `.html` file is embedded (mapped to `/`). Local relative assets or `<meta>`/JS redirects are not automatically scraped — if your app spans multiple local files, pass the folder instead.
+
+> **Note on `--desktop` mode:** Uses only `tao` + `wry` (no `axum`, `tokio`, `boa`, or open network port). On Windows release builds, `windows_subsystem = "windows"` suppresses the console window, and the custom origin is `http://sverust.localhost` so apps like AriaNg can reach LAN `http://` / `ws://` RPC endpoints without mixed-content blocking. Build desktop apps natively per OS (`--target *-musl` is rejected for `--desktop`).
 
 Features baked into the packed binary: `ETag` + `304 Not Modified`, `immutable` caching for `/_app/immutable/*` and `/assets/*` JS/CSS/fonts, clean URL resolution (`/about` → `/about/index.html` or `/about.html`), automatic SPA fallback (unless `404.html` exists; override with `--spa` / `--no-spa`), `HEAD` support, `nosniff`, and `-p`/`--port`/`--host`/`--addr` flags. Dynamic SvelteKit Node server builds (`build/index.js` without HTML files) are rejected cleanly with guidance to switch to `@sveltejs/adapter-static`.
 

@@ -27,7 +27,7 @@ cargo sverust dev
 | `cargo sverust new [name] [opts]` | Scaffold full or `--minimal` app; interactive PM picker (`--pm <npm\|bun\|pnpm\|yarn\|none>`, `--no-install`, `-y`/`--yes`) |
 | `cargo sverust dev [options]` | Auto-prompt missing deps, bundle, run debug server, and auto-restart on edits (`--no-watch`, `--no-install`, `--pm`, `-y`, `--port`/`-p`, `--host`, `--addr`, `--workers`, `--idle-timeout`) |
 | `cargo sverust build [--target TRIPLE]` | Bundle, generate static HTML on host, and compile release binary (auto-uses `cargo zigbuild` / bundled `rust-lld`) |
-| `cargo sverust pack [path] [options]` | Pack an existing static Svelte / Vite / SvelteKit (`adapter-static`) build into a zero-JS single binary without modifying the project (`--dir`, `--name`, `--out`, `--target`, `--no-build`, `--spa`/`--no-spa`, `--host`, `--port`/`-p`) |
+| `cargo sverust pack [path] [options]` | Pack a static Svelte / Vite / SvelteKit (`adapter-static`) folder or single self-contained `.html` file into a zero-JS HTTP binary or `--desktop` no-port window (`--dir`, `--name`, `--out`, `--target`, `--no-build`, `--spa`/`--no-spa`, `--host`, `--port`/`-p`, `--desktop`, `--title`, `--width`, `--height`) |
 | `cargo sverust check` | Validate config/routes and run local `svelte-check` / `tsc` |
 | `cargo sverust bundle [--release]` | Generate `dist/` bundles and Rust modules without `cargo build` |
 | `cargo sverust doctor` | Validate toolchain, JS runtimes (`node`/`bun`), package managers, `.sverust.config`, deps, and routes |

@@ -879,10 +879,11 @@ fn main() -> ExitCode {
             println!("                              --workers <N>, --idle-timeout <SECS>");
             println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
             println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
-            println!("  pack [path] [opts] Pack an existing static Svelte/Vite/SvelteKit build into a");
-            println!("                     zero-JS single binary without modifying the project");
+            println!("  pack [path] [opts] Pack a static Svelte/Vite/SvelteKit folder or a single");
+            println!("                     self-contained .html file (mapped to /) into one binary");
             println!("                     Options: --dir <DIR>, --name <NAME>, --out <DIR>, --target <T>");
             println!("                              --no-build, --spa/--no-spa, --host <H>, --port/-p <P>");
+            println!("                              --desktop [--title <T>] [--width <PX>] [--height <PX>]");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
             println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");
