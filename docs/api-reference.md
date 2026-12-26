@@ -33,6 +33,8 @@ App::new(default_locale: &str, assets: Assets) -> App
 - `.stream_limit(limit)` — Max concurrent SSE revalidation streams (default `256`).
 - `.shutdown_timeout(Duration)` — Bounded graceful drain timeout (default `30s`).
 - `.with_static_html(StaticHtmlBundle)` / `.with_static_dir(path)` / `.with_public_assets(&[PublicAsset])` / `.with_client_chunks(&[PublicAsset])` / `.static_html_enabled(bool)` / `.static_paths_config(iter)`.
+- `.with_sitemap()` / `.sitemap_paths(iter)` / `.with_robots_txt(content)` / `.robots_allow_all()` — Built-in `/sitemap.xml` (XML-escaped) and `/robots.txt` routes (`Sitemap:` line added automatically when sitemap is enabled).
+- Feature `compression` (`features = ["compression"]`): opt-in `gzip` + `brotli` response compression via `tower-http` (automatically skips `text/event-stream` SSE).
 - `.extension(value)` — Inject typed shared state (`axum::Extension<T>`) across pages, APIs, and 404s.
 - `.layer(layer)` — Attach any Tower/Axum middleware layer across pages, APIs, static hits, public files, and 404s.
 - `.revalidator() -> Revalidator` — Obtain cloneable SSE invalidation handle.
@@ -76,7 +78,8 @@ Off by default so server builds pull zero GUI/WebView dependencies. Uses OS WebV
 - `app.serve_desktop_with(DesktopOptions) -> io::Result<()>` — Customize window:
   - `DesktopOptions::new(title)`
   - `.size(width, height)` / `.min_size(width, height)`
-  - `.resizable(bool)` / `.maximized(bool)` / `.devtools(bool)`
+  - `.resizable(bool)` / `.maximized(bool)` / `.devtools(bool)` / `.disable_gpu(bool)`
+  - `.remember_window(bool)` (default `true`) / `.open_external_links(bool)` (default `true`)
   - `.initial_path("/dashboard")`
 
 Note: custom-protocol responses are buffered in memory (up to `64 MiB` per response), and `/_sverust/revalidation` returns `204 No Content` so `EventSource` does not hang or reconnect.

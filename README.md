@@ -54,6 +54,10 @@ cargo sverust build --target aarch64-unknown-linux-musl
 cargo sverust pack ../my-sveltekit-site --out ./out
 cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
 cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --out ./out
+# Wrap a live website URL or static folder/HTML into a zero-Gradle Android APK (fullscreen default)
+cargo sverust pack ./AriaNg.html --android --name ariang --title "AriaNg" --icon ./logo.png --cleartext --out ./out
+cargo sverust pack https://example.com --android --package com.example.app --title "Example" --out ./out
+
 cargo sverust pack ../my-vite-app --target aarch64-unknown-linux-musl --out ./out
 ```
 
@@ -86,15 +90,23 @@ cargo sverust dev --port 8080 --no-watch
 | Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` (`0` disables) |
 | Tokio threads | `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` |
 
-## Optional Desktop Mode (Zero Open Network Ports)
+## Optional Features (`desktop`, `compression`, `boa-intl`)
 
-Enable the off-by-default `desktop` feature on `sverust` to open a native OS WebView window (`wry` + `tao`: WebView2 / WKWebView / WebKitGTK) backed directly in memory by your Axum router — no TCP port, no firewall prompt, and zero GUI dependencies on server builds:
+- **`desktop`** (`wry` + `tao`, zero open network ports): native OS WebView window backed directly in memory by your Axum router, with `ProcessFailed` recovery, low-RAM minimize mode, saved window size/position, and external links opening in the default browser.
+- **`compression`** (`tower-http`): opt-in `gzip` + `brotli` response compression (automatically skips `text/event-stream` SSE).
+- **`boa-intl`**: bundled ECMA-402 `Intl` data inside Boa.
 
 ```toml
 sverust = { version = "0.3", features = ["desktop"] }
+# or for VPS web apps:
+sverust = { version = "0.3", features = ["compression"] }
 ```
 
 ```rust
+let app = sverust::app!()
+    .with_sitemap()      // GET /sitemap.xml
+    .robots_allow_all(); // GET /robots.txt (includes Sitemap: line)
+
 app.serve_desktop_with(sverust::DesktopOptions::new("My App").size(1200.0, 800.0))
 ```
 

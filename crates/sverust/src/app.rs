@@ -187,6 +187,10 @@ pub struct App {
     static_html_enabled: bool,
     default_addr: String,
     default_public_url: Option<String>,
+    sitemap_enabled: bool,
+    extra_sitemap_paths: Vec<String>,
+    robots_txt: Option<String>,
+    robots_allow_all: bool,
     revalidator: Revalidator,
 }
 
@@ -225,8 +229,45 @@ impl App {
             static_html_enabled: true,
             default_addr: "127.0.0.1:3000".to_string(),
             default_public_url: None,
+            sitemap_enabled: false,
+            extra_sitemap_paths: Vec::new(),
+            robots_txt: None,
+            robots_allow_all: false,
             revalidator: Revalidator::new(256),
         }
+    }
+
+    /// Serve an automatically generated `/sitemap.xml` built from static routes and any
+    /// paths added via [`App::sitemap_paths`].
+    pub fn with_sitemap(mut self) -> Self {
+        self.sitemap_enabled = true;
+        self
+    }
+
+    /// Add extra concrete paths (e.g. `["/posts/hello"]`) to `/sitemap.xml` and enable it.
+    pub fn sitemap_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.sitemap_enabled = true;
+        self.extra_sitemap_paths
+            .extend(paths.into_iter().map(Into::into));
+        self
+    }
+
+    /// Serve a custom `/robots.txt` response (`text/plain; charset=utf-8`).
+    pub fn with_robots_txt(mut self, content: impl Into<String>) -> Self {
+        self.robots_txt = Some(content.into());
+        self.robots_allow_all = false;
+        self
+    }
+
+    /// Serve `/robots.txt` allowing all crawlers (appends `Sitemap:` when sitemap is enabled).
+    pub fn robots_allow_all(mut self) -> Self {
+        self.robots_allow_all = true;
+        self.robots_txt = None;
+        self
     }
 
     pub fn default_address(mut self, addr: impl Into<String>) -> Self {
@@ -495,6 +536,17 @@ impl App {
             && self.static_html.public_url.trim_end_matches('/')
                 == public_url.as_str().trim_end_matches('/');
 
+        let sitemap_enabled = self.sitemap_enabled;
+        let extra_sitemap_paths = self.extra_sitemap_paths.clone();
+        let robots_txt = self.robots_txt.clone();
+        let robots_allow_all = self.robots_allow_all;
+        let sitemap_base_paths = if sitemap_enabled {
+            self.static_paths()
+        } else {
+            Vec::new()
+        };
+        let sitemap_origin = public_url.as_str().trim_end_matches('/').to_string();
+
         let static_dir_path = self
             .static_dir
             .or_else(|| std::env::var_os("SVERUST_STATIC_DIR").map(PathBuf::from));
@@ -684,6 +736,54 @@ impl App {
             );
         }
 
+        // 6b. Optional built-in SEO routes (`/sitemap.xml` and `/robots.txt`)
+        if sitemap_enabled && !claimed_routes.contains("/sitemap.xml") {
+            let mut all_paths: Vec<String> = sitemap_base_paths;
+            all_paths.extend(extra_sitemap_paths);
+            all_paths.sort();
+            all_paths.dedup();
+            let xml = render_sitemap_xml(&sitemap_origin, &all_paths);
+            router = router.route(
+                "/sitemap.xml",
+                get(move || {
+                    let xml = xml.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            [
+                                (CONTENT_TYPE, "application/xml; charset=utf-8"),
+                                (CACHE_CONTROL, "public, max-age=3600"),
+                            ],
+                            xml,
+                        )
+                    }
+                }),
+            );
+        }
+        if (robots_allow_all || robots_txt.is_some()) && !claimed_routes.contains("/robots.txt") {
+            let body = if let Some(custom) = robots_txt {
+                custom
+            } else {
+                render_robots_txt_allow_all(&sitemap_origin, sitemap_enabled)
+            };
+            router = router.route(
+                "/robots.txt",
+                get(move || {
+                    let body = body.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            [
+                                (CONTENT_TYPE, "text/plain; charset=utf-8"),
+                                (CACHE_CONTROL, "public, max-age=3600"),
+                            ],
+                            body,
+                        )
+                    }
+                }),
+            );
+        }
+
         // 7. Custom 404 fallback
         router = router.fallback(|page: Page| async move { page.not_found().await });
 
@@ -724,6 +824,15 @@ impl App {
         for apply in self.router_layers {
             router = apply(router);
         }
+
+        // 10. Optional response compression (`features = ["compression"]`), keeping SSE uncompressed.
+        #[cfg(feature = "compression")]
+        let router = {
+            use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+            use tower_http::compression::CompressionLayer;
+            let predicate = DefaultPredicate::new().and(NotForContentType::const_new("text/event-stream"));
+            router.layer(CompressionLayer::new().compress_when(predicate))
+        };
 
         Ok(router)
     }
@@ -1501,6 +1610,42 @@ async fn revalidation_handler(
     site.revalidator().sse_response(since)
 }
 
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn render_sitemap_xml(origin: &str, paths: &[String]) -> String {
+    let base = origin.trim_end_matches('/');
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+    );
+    for p in paths {
+        let loc = if p.starts_with('/') {
+            format!("{base}{p}")
+        } else {
+            format!("{base}/{p}")
+        };
+        out.push_str("  <url><loc>");
+        out.push_str(&xml_escape(&loc));
+        out.push_str("</loc></url>\n");
+    }
+    out.push_str("</urlset>\n");
+    out
+}
+
+fn render_robots_txt_allow_all(origin: &str, include_sitemap: bool) -> String {
+    let mut out = String::from("User-agent: *\nAllow: /\n");
+    if include_sitemap {
+        out.push_str(&format!("Sitemap: {}/sitemap.xml\n", origin.trim_end_matches('/')));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{apply_addr_flags, default_public_url_for_addr, parse_worker_flags};
@@ -1595,5 +1740,20 @@ mod tests {
             Some(4)
         );
         assert!(parse_runtime_threads_flag(&args(&["--runtime-threads", "0"])).is_err());
+    }
+
+    #[test]
+    fn renders_sitemap_and_robots_txt() {
+        let xml = super::render_sitemap_xml(
+            "https://example.com/",
+            &["/".to_string(), "/docs?a=1&b=2".to_string()],
+        );
+        assert!(xml.contains("<loc>https://example.com/</loc>"));
+        assert!(xml.contains("<loc>https://example.com/docs?a=1&amp;b=2</loc>"));
+        let robots = super::render_robots_txt_allow_all("https://example.com/", true);
+        assert_eq!(
+            robots,
+            "User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n"
+        );
     }
 }

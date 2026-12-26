@@ -117,7 +117,7 @@ pub fn default_icon_256() -> RgbaImage {
     img
 }
 
-fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let encoder = PngEncoder::new(&mut out);
     encoder
@@ -182,6 +182,31 @@ pub fn write_desktop_icon_assets(crate_dir: &Path, custom_icon: Option<&Path>) -
         .map_err(|e| format!("failed to write icon.ico: {e}"))?;
     std::fs::write(assets_dir.join("icon.rgba"), rgba_64.into_raw())
         .map_err(|e| format!("failed to write icon.rgba: {e}"))?;
+    Ok(())
+}
+
+/// Write Android launcher PNGs (`mipmap-mdpi`..`mipmap-xxxhdpi`) into `<res_dir>`.
+pub fn write_android_icon_assets(res_dir: &Path, custom_icon: Option<&Path>) -> Result<(), String> {
+    let base = match custom_icon {
+        Some(p) => load_custom_icon(p)?,
+        None => default_icon_256(),
+    };
+    let densities = [
+        ("mipmap-mdpi", 48u32),
+        ("mipmap-hdpi", 72u32),
+        ("mipmap-xhdpi", 96u32),
+        ("mipmap-xxhdpi", 144u32),
+        ("mipmap-xxxhdpi", 192u32),
+    ];
+    for (folder, sz) in densities {
+        let dir = res_dir.join(folder);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", dir.display()))?;
+        let resized = imageops::resize(&base, sz, sz, FilterType::Lanczos3);
+        let bytes = encode_png(&resized)?;
+        std::fs::write(dir.join("ic_launcher.png"), bytes)
+            .map_err(|e| format!("failed to write `{}/ic_launcher.png`: {e}", dir.display()))?;
+    }
     Ok(())
 }
 

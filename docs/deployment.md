@@ -54,9 +54,17 @@ cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon
 # (add --disable-gpu if WebView2 turns blank/crashes on a GPU driver; runtime --disable-gpu / --enable-gpu also work)
 cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --disable-gpu --out ./out
 
+# Pack into a tiny zero-Gradle Android APK (uses aapt2 + javac + d8 + zipalign + apksigner directly; fullscreen by default)
+cargo sverust pack ./AriaNg.html --android --name ariang --title "AriaNg" --icon ./logo.png --cleartext --out ./out
+cargo sverust pack https://example.com --android --package com.example.app --no-fullscreen --out ./out
+
 # Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
 cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
 ```
+
+> **Note on `--android` mode:** Calls Android SDK build tools (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK `javac`/`jar`/`keytool` directly — **zero Gradle, zero Kotlin/AndroidX, zero NDK**. Static files live in `assets/www/` and load offline over `http://sverust.localhost/` via `shouldInterceptRequest`. Default package ID is `com.sverust.<name>` (override via `--package`). Fullscreen is enabled by default (opt out with `--no-fullscreen`). Pass `--cleartext` to allow plain `http://`/`ws://` LAN connections (auto-enabled for `http://` URLs). Uses a persistent dev keystore in `%LOCALAPPDATA%\sverust-android\debug.keystore` unless `--keystore <path> --ks-pass <pass> [--ks-alias <alias>]` is supplied.
+
+> **Note on desktop UX:** Both `pack --desktop` and `features = ["desktop"]` remember window size/position (`%LOCALAPPDATA%\sverust-desktop\<app>\window-state.json`) and open `target="_blank"` / off-origin `http(s)`/`mailto:` links in the default browser (disable with `--keep-external-links` / `.open_external_links(false)`).
 
 > **Note on single `.html` mode:** Only that one `.html` file is embedded (mapped to `/`). Local relative assets or `<meta>`/JS redirects are not automatically scraped — if your app spans multiple local files, pass the folder instead.
 

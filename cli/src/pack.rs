@@ -1,3 +1,4 @@
+use crate::android;
 use crate::discovery::mime_type_for;
 use crate::icon;
 use crate::pm;
@@ -24,6 +25,16 @@ pub struct PackOptions {
     pub icon: Option<PathBuf>,
     pub no_tray: bool,
     pub disable_gpu: bool,
+    pub keep_external_links: bool,
+    pub android: bool,
+    pub package_id: Option<String>,
+    pub version_name: String,
+    pub version_code: u32,
+    pub fullscreen: bool,
+    pub cleartext: bool,
+    pub keystore: Option<PathBuf>,
+    pub ks_pass: Option<String>,
+    pub ks_alias: Option<String>,
 }
 
 impl Default for PackOptions {
@@ -45,6 +56,16 @@ impl Default for PackOptions {
             icon: None,
             no_tray: false,
             disable_gpu: false,
+            keep_external_links: false,
+            android: false,
+            package_id: None,
+            version_name: "1.0.0".to_string(),
+            version_code: 1,
+            fullscreen: true,
+            cleartext: false,
+            keystore: None,
+            ks_pass: None,
+            ks_alias: None,
         }
     }
 }
@@ -67,6 +88,95 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--disable-gpu" {
             opts.disable_gpu = true;
+            i += 1;
+        } else if arg == "--keep-external-links" {
+            opts.keep_external_links = true;
+            i += 1;
+        } else if arg == "--android" {
+            opts.android = true;
+            i += 1;
+        } else if arg == "--fullscreen" {
+            opts.fullscreen = true;
+            i += 1;
+        } else if arg == "--no-fullscreen" {
+            opts.fullscreen = false;
+            i += 1;
+        } else if arg == "--cleartext" {
+            opts.cleartext = true;
+            i += 1;
+        } else if arg == "--package" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--package`".to_string())?;
+            opts.package_id = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--package=") {
+            if val.is_empty() {
+                return Err("`--package` cannot be empty".into());
+            }
+            opts.package_id = Some(val.to_string());
+            i += 1;
+        } else if arg == "--version-name" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--version-name`".to_string())?;
+            opts.version_name = val.clone();
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--version-name=") {
+            if val.is_empty() {
+                return Err("`--version-name` cannot be empty".into());
+            }
+            opts.version_name = val.to_string();
+            i += 1;
+        } else if arg == "--version-code" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--version-code`".to_string())?;
+            opts.version_code = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| v >= 1)
+                .ok_or_else(|| format!("invalid `--version-code` value `{val}` (expected integer >= 1)"))?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--version-code=") {
+            opts.version_code = val
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| v >= 1)
+                .ok_or_else(|| format!("invalid `--version-code` value `{val}` (expected integer >= 1)"))?;
+            i += 1;
+        } else if arg == "--keystore" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--keystore`".to_string())?;
+            opts.keystore = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--keystore=") {
+            if val.is_empty() {
+                return Err("`--keystore` cannot be empty".into());
+            }
+            opts.keystore = Some(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--ks-pass" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--ks-pass`".to_string())?;
+            opts.ks_pass = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--ks-pass=") {
+            opts.ks_pass = Some(val.to_string());
+            i += 1;
+        } else if arg == "--ks-alias" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--ks-alias`".to_string())?;
+            opts.ks_alias = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--ks-alias=") {
+            if val.is_empty() {
+                return Err("`--ks-alias` cannot be empty".into());
+            }
+            opts.ks_alias = Some(val.to_string());
             i += 1;
         } else if arg == "--icon" {
             let val = args
@@ -210,7 +320,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir <DIR>, --name <NAME>, --out <DIR>, --target <TRIPLE>, --no-build, --spa, --no-spa, --host <HOST>, --port/-p <PORT>, --desktop, --title <TITLE>, --width <PX>, --height <PX>, --icon <IMG>, --no-tray, --disable-gpu)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --android, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -874,6 +984,7 @@ fn render_desktop_build_rs() -> &'static str {
 }
 
 pub fn render_desktop_main_rs(
+    bin_name: &str,
     title: &str,
     files: &[PackedFile],
     remote_url: Option<&str>,
@@ -882,6 +993,7 @@ pub fn render_desktop_main_rs(
     height: f64,
     with_tray: bool,
     disable_gpu: bool,
+    open_external_links: bool,
 ) -> String {
     let icon_sz = icon::RUNTIME_ICON_SIZE;
     let mut entries = String::new();
@@ -1027,12 +1139,167 @@ fn desktop_origin() -> &'static str {{
             .to_string()
     };
 
+    let allowed_host = match remote_url {
+        Some(url) => {
+            let rest = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .unwrap_or(url);
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.starts_with('[') {
+                authority
+                    .split(']')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('[')
+                    .to_string()
+            } else {
+                authority.split(':').next().unwrap_or("").to_string()
+            }
+        }
+        None => "sverust.localhost".to_string(),
+    };
+
+    let nav_snippet = if open_external_links {
+        format!(
+            r#"    wv_builder = wv_builder
+        .with_new_window_req_handler(|url, _features| {{
+            open_external_url(&url);
+            wry::NewWindowResponse::Deny
+        }})
+        .with_navigation_handler(|url| {{
+            if is_allowed_in_app(&url, {allowed_host:?}) {{
+                true
+            }} else {{
+                open_external_url(&url);
+                false
+            }}
+        }});"#
+        )
+    } else {
+        String::new()
+    };
+
     let shared_helpers = format!(
-        r#"const DEFAULT_DISABLE_GPU: bool = {disable_gpu};
+        r#"const APP_ID: &str = {bin_name:?};
+const DEFAULT_DISABLE_GPU: bool = {disable_gpu};
 #[cfg(target_os = "windows")]
 const PROCESS_FAILED_BROWSER_EXITED: i32 = 0;
 #[cfg(target_os = "windows")]
 const PROCESS_FAILED_GPU_EXITED: i32 = 6;
+
+#[derive(Clone, Copy)]
+struct WindowState {{
+    width: f64,
+    height: f64,
+    x: Option<i32>,
+    y: Option<i32>,
+}}
+
+fn window_state_path() -> Option<std::path::PathBuf> {{
+    let base = if cfg!(windows) {{
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    }} else {{
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+    }}?;
+    Some(base.join("sverust-desktop").join(APP_ID).join("window-state.json"))
+}}
+
+fn load_window_state() -> Option<WindowState> {{
+    let path = window_state_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut width = None;
+    let mut height = None;
+    let mut x = None;
+    let mut y = None;
+    for part in raw.trim().trim_matches(|c| c == '{{' || c == '}}').split(',') {{
+        let mut kv = part.splitn(2, ':');
+        let k = kv.next()?.trim().trim_matches('"');
+        let v = kv.next()?.trim();
+        match k {{
+            "width" => width = v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 200.0 && *n <= 10000.0),
+            "height" => height = v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 150.0 && *n <= 10000.0),
+            "x" => x = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            "y" => y = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            _ => {{}}
+        }}
+    }}
+    Some(WindowState {{
+        width: width?,
+        height: height?,
+        x,
+        y,
+    }})
+}}
+
+fn save_window_state(window: &Window) {{
+    if window.is_minimized() || window.is_maximized() {{
+        return;
+    }}
+    let Some(path) = window_state_path() else {{ return; }};
+    if let Some(parent) = path.parent() {{
+        let _ = std::fs::create_dir_all(parent);
+    }}
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    if size.width < 200.0 || size.height < 150.0 {{
+        return;
+    }}
+    let pos = window.outer_position().ok();
+    let json = match pos {{
+        Some(p) => format!(
+            "{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"x\":{{}},\"y\":{{}}}}}}",
+            size.width, size.height, p.x, p.y
+        ),
+        None => format!("{{{{\"width\":{{:.0}},\"height\":{{:.0}}}}}}", size.width, size.height),
+    }};
+    let _ = std::fs::write(path, json);
+}}
+
+fn extract_url_host(url: &str) -> Option<&str> {{
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.starts_with('[') {{
+        authority.split(']').next().map(|s| s.trim_start_matches('['))
+    }} else {{
+        authority.split(':').next()
+    }}
+}}
+
+#[allow(dead_code)]
+fn is_allowed_in_app(url: &str, allowed_host: &str) -> bool {{
+    if url.starts_with("about:") || url.starts_with("data:") || url.starts_with("blob:") || url.starts_with("sverust://") {{
+        return true;
+    }}
+    if let Some(host) = extract_url_host(url) {{
+        return host.eq_ignore_ascii_case(allowed_host)
+            || (allowed_host == "sverust.localhost" && host.eq_ignore_ascii_case("localhost"));
+    }}
+    false
+}}
+
+#[allow(dead_code)]
+fn open_external_url(url: &str) {{
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) {{
+        return;
+    }}
+    #[cfg(target_os = "windows")]
+    {{
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+    }}
+    #[cfg(target_os = "macos")]
+    {{
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }}
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {{
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }}
+}}
 
 fn should_disable_gpu(default_disable: bool) -> bool {{
     let mut disable = default_disable;
@@ -1143,6 +1410,7 @@ fn build_webview(
         }}
         wv_builder = wv_builder.with_additional_browser_args(args);
     }}
+{nav_snippet}
     let wv = wv_builder.build(window)?;
     attach_process_failed_handler(&wv, proxy);
     Ok(wv)
@@ -1192,12 +1460,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         let _ = menu_proxy.send_event(UserEvent::Menu(event));
     }})));
 
+    let saved = load_window_state();
+    let init_w = saved.map(|s| s.width).unwrap_or(WINDOW_WIDTH);
+    let init_h = saved.map(|s| s.height).unwrap_or(WINDOW_HEIGHT);
     let win_icon = WindowIcon::from_rgba(ICON_RGBA.to_vec(), ICON_SIZE, ICON_SIZE)?;
-    let window = WindowBuilder::new()
+    let mut wb = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
-        .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
-        .with_window_icon(Some(win_icon))
-        .build(&event_loop)?;
+        .with_inner_size(LogicalSize::new(init_w, init_h))
+        .with_window_icon(Some(win_icon));
+    if let Some(s) = saved {{
+        if let (Some(x), Some(y)) = (s.x, s.y) {{
+            wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
+        }}
+    }}
+    let window = wb.build(&event_loop)?;
 
     let tray_menu = Menu::new();
     let toggle_item = MenuItem::new("Show / Hide", true, None);
@@ -1224,6 +1500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                 event: WindowEvent::CloseRequested,
                 ..
             }} => {{
+                save_window_state(&window);
                 *control_flow = ControlFlow::Exit;
             }}
             Event::WindowEvent {{
@@ -1255,6 +1532,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
             }}
             Event::UserEvent(UserEvent::Menu(menu_event)) => {{
                 if menu_event.id == quit_item.id() {{
+                    save_window_state(&window);
                     *control_flow = ControlFlow::Exit;
                 }} else if menu_event.id == toggle_item.id() {{
                     visible = !visible;
@@ -1336,12 +1614,20 @@ enum UserEvent {{
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let wv_proxy = event_loop.create_proxy();
+    let saved = load_window_state();
+    let init_w = saved.map(|s| s.width).unwrap_or(WINDOW_WIDTH);
+    let init_h = saved.map(|s| s.height).unwrap_or(WINDOW_HEIGHT);
     let win_icon = WindowIcon::from_rgba(ICON_RGBA.to_vec(), ICON_SIZE, ICON_SIZE)?;
-    let window = WindowBuilder::new()
+    let mut wb = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
-        .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
-        .with_window_icon(Some(win_icon))
-        .build(&event_loop)?;
+        .with_inner_size(LogicalSize::new(init_w, init_h))
+        .with_window_icon(Some(win_icon));
+    if let Some(s) = saved {{
+        if let (Some(x), Some(y)) = (s.x, s.y) {{
+            wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
+        }}
+    }}
+    let window = wb.build(&event_loop)?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
     let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
@@ -1355,6 +1641,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                 event: WindowEvent::CloseRequested,
                 ..
             }} => {{
+                save_window_state(&window);
                 *control_flow = ControlFlow::Exit;
             }}
             Event::WindowEvent {{
@@ -1425,6 +1712,7 @@ pub fn write_desktop_wrapper_crate(
     custom_icon: Option<&Path>,
     with_tray: bool,
     disable_gpu: bool,
+    open_external_links: bool,
 ) -> Result<(), String> {
     let mut sorted = files.to_vec();
     sorted.sort_by(|a, b| a.url_path.cmp(&b.url_path));
@@ -1443,6 +1731,7 @@ pub fn write_desktop_wrapper_crate(
     std::fs::write(
         src_dir.join("main.rs"),
         render_desktop_main_rs(
+            bin_name,
             title,
             &sorted,
             remote_url,
@@ -1451,6 +1740,7 @@ pub fn write_desktop_wrapper_crate(
             height,
             with_tray,
             disable_gpu,
+            open_external_links,
         ),
     )
     .map_err(|e| format!("failed to write desktop wrapper src/main.rs: {e}"))?;
@@ -1460,6 +1750,10 @@ pub fn write_desktop_wrapper_crate(
 pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
     let raw_target = opts.path.to_string_lossy().into_owned();
     let is_url = is_remote_url(&raw_target);
+
+    if opts.desktop && opts.android {
+        return Err("choose either `--desktop` or `--android`, not both".into());
+    }
 
     if opts.desktop
         && let Some(target_triple) = opts.target.as_deref()
@@ -1471,8 +1765,8 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
     }
 
     let (files, remote_url, source_label, spa_fallback, bin_name) = if is_url {
-        if !opts.desktop {
-            return Err("packing a remote `http://` or `https://` website requires `--desktop`".into());
+        if !opts.desktop && !opts.android {
+            return Err("packing a remote `http://` or `https://` website requires `--desktop` or `--android`".into());
         }
         if opts.dir.is_some() {
             return Err("`--dir` cannot be used when packing a remote URL".into());
@@ -1553,6 +1847,50 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
         None
     };
 
+    if opts.android {
+        let title = opts.title.as_deref().unwrap_or(&bin_name);
+        let package_id = opts
+            .package_id
+            .clone()
+            .unwrap_or_else(|| android::default_package_id(&bin_name));
+        let cleartext = opts.cleartext
+            || remote_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("http://"));
+        let out_dir = opts.out.as_deref().map(|d| {
+            if d.is_absolute() {
+                d.to_path_buf()
+            } else {
+                cwd.join(d)
+            }
+        });
+        println!(
+            "[sverust] Packing Android APK `{bin_name}` (package=`{package_id}`, fullscreen={}, cleartext={cleartext})",
+            opts.fullscreen
+        );
+        let apk_cfg = android::AndroidPackConfig {
+            bin_name: &bin_name,
+            title,
+            package_id: &package_id,
+            version_name: &opts.version_name,
+            version_code: opts.version_code,
+            files: &files,
+            remote_url: remote_url.as_deref(),
+            spa_fallback,
+            fullscreen: opts.fullscreen,
+            cleartext,
+            open_external_links: !opts.keep_external_links,
+            custom_icon: custom_icon_resolved.as_deref(),
+            keystore: opts.keystore.as_deref(),
+            ks_pass: opts.ks_pass.as_deref(),
+            ks_alias: opts.ks_alias.as_deref(),
+        };
+        let final_apk = android::build_apk(&apk_cfg, out_dir.as_deref())?;
+        println!("[sverust] Pack complete for `{bin_name}` (zero-Gradle Android APK, no modifications made to source).");
+        crate::print_final_binary(&final_apk);
+        return Ok(());
+    }
+
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let mode_label = if opts.desktop {
         if remote_url.is_some() {
@@ -1595,6 +1933,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             custom_icon_resolved.as_deref(),
             with_tray,
             opts.disable_gpu,
+            !opts.keep_external_links,
         )?;
     } else {
         write_wrapper_crate(

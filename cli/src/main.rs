@@ -1,3 +1,4 @@
+mod android;
 mod bundler;
 mod config;
 mod discovery;
@@ -183,7 +184,45 @@ fn check_tool(name: &str, arg: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn cmd_doctor(root: &Path) -> Result<(), String> {
+fn check_crates_io_update(current: &str) {
+    let out = Command::new("curl")
+        .args([
+            "-sf",
+            "--max-time",
+            "5",
+            "-A",
+            "cargo-sverust-update-check",
+            "https://crates.io/api/v1/crates/cargo-sverust",
+        ])
+        .output();
+    let Ok(out) = out else {
+        println!("  [--] update check skipped (`curl` not found)");
+        return;
+    };
+    if !out.status.success() {
+        println!("  [--] update check unavailable (offline or crates.io unreachable)");
+        return;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        println!("  [--] update check failed (invalid response from crates.io)");
+        return;
+    };
+    if let Some(latest) = val
+        .get("crate")
+        .and_then(|c| c.get("max_version"))
+        .and_then(|v| v.as_str())
+    {
+        if latest == current {
+            println!("  [OK] cargo-sverust v{current} is up to date on crates.io");
+        } else {
+            println!(
+                "  [WARN] newer cargo-sverust v{latest} available (installed: v{current}). Run: cargo install cargo-sverust --locked --force"
+            );
+        }
+    }
+}
+
+fn cmd_doctor(root: &Path, check_updates: bool) -> Result<(), String> {
     println!("Sverust doctor v{} ({})", env!("CARGO_PKG_VERSION"), root.display());
     let rustc = check_tool("rustc", "--version")?;
     let cargo = check_tool("cargo", "--version")?;
@@ -251,6 +290,13 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
         "  [{}] optional cross-compile (cargo-zigbuild={has_zigbuild}, zig={has_zig})",
         if has_zig && has_zigbuild { "OK" } else { "--" }
     );
+
+    let (android_ok, android_msg) = android::doctor_summary();
+    println!("  [{}] {android_msg}", if android_ok { "OK" } else { "--" });
+
+    if check_updates {
+        check_crates_io_update(env!("CARGO_PKG_VERSION"));
+    }
 
     let svelte_check = local_bin(root, "svelte-check").is_some();
     let tsc = local_bin(root, "tsc").is_some();
@@ -979,7 +1025,7 @@ fn main() -> ExitCode {
         Some("build") => parse_build_target(&args[1..]).and_then(|t| cmd_build(&root, t.as_deref())),
         Some("pack") => pack::parse_pack_args(&args[1..]).and_then(|opts| pack::cmd_pack(&root, &opts)),
         Some("check") => cmd_check(&root),
-        Some("doctor") => cmd_doctor(&root),
+        Some("doctor") => cmd_doctor(&root, args[1..].iter().any(|a| a == "--check-updates")),
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
         Some("version") | Some("-V") | Some("--version") => {
             println!("cargo-sverust {}", env!("CARGO_PKG_VERSION"));
@@ -1000,15 +1046,20 @@ fn main() -> ExitCode {
             println!("                              --workers <N>, --idle-timeout <SECS>, --runtime-threads <N>");
             println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
             println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
-            println!("  pack [src] [opts]  Pack a static Svelte/Vite/SvelteKit folder, single");
-            println!("                     self-contained .html file, or http(s) URL (--desktop)");
+            println!("  pack [src] [opts]  Pack a static folder, single self-contained .html file, or");
+            println!("                     http(s) URL (--desktop or --android) into one artifact");
             println!("                     Options: --dir <DIR>, --name <NAME>, --out <DIR>, --target <T>");
             println!("                              --no-build, --spa/--no-spa, --host <H>, --port/-p <P>");
             println!("                              --desktop [--title <T>] [--width <PX>] [--height <PX>]");
-            println!("                              [--icon <PNG|JPG|ICO|WEBP|BMP|GIF>] [--no-tray] [--disable-gpu]");
+            println!("                                        [--icon <IMG>] [--no-tray] [--disable-gpu]");
+            println!("                                        [--keep-external-links]");
+            println!("                              --android [--package <ID>] [--title <T>] [--icon <IMG>]");
+            println!("                                        [--version-name <V>] [--version-code <N>]");
+            println!("                                        [--no-fullscreen] [--cleartext]");
+            println!("                                        [--keystore <P> --ks-pass <PW> --ks-alias <A>]");
             println!("  check              Validate config/routes and run local svelte-check / tsc");
             println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
-            println!("  doctor             Validate toolchain, JS runtimes, PMs, config, and routes");
+            println!("  doctor [--check-updates] Validate toolchain, runtimes, PMs, Android SDK, routes");
             println!("  version (-V)       Print cargo-sverust version");
             Ok(())
         }

@@ -3,14 +3,15 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, Response, StatusCode, header};
 use std::borrow::Cow;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use tower::ServiceExt;
 use url::Url;
-use wry::{WebView, WebViewBuilder};
+use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
 use crate::{App, REVALIDATION_PATH, SSR_STACK_SIZE};
 
@@ -27,6 +28,149 @@ fn desktop_origin() -> &'static str {
         "http://sverust.localhost"
     } else {
         "sverust://localhost"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowState {
+    width: f64,
+    height: f64,
+    x: Option<i32>,
+    y: Option<i32>,
+}
+
+fn sanitize_state_id(title: &str) -> String {
+    let mut out = String::new();
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let clean = out.trim_matches('-');
+    if clean.is_empty() {
+        "sverust-app".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+fn window_state_path(title: &str) -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    }?;
+    Some(
+        base.join("sverust-desktop")
+            .join(sanitize_state_id(title))
+            .join("window-state.json"),
+    )
+}
+
+fn parse_window_state(raw: &str) -> Option<WindowState> {
+    let mut width = None;
+    let mut height = None;
+    let mut x = None;
+    let mut y = None;
+    for part in raw.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
+        let mut kv = part.splitn(2, ':');
+        let k = kv.next()?.trim().trim_matches('"');
+        let v = kv.next()?.trim();
+        match k {
+            "width" => {
+                width = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 200.0 && *n <= 10000.0);
+            }
+            "height" => {
+                height = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n >= 150.0 && *n <= 10000.0);
+            }
+            "x" => x = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            "y" => y = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            _ => {}
+        }
+    }
+    Some(WindowState {
+        width: width?,
+        height: height?,
+        x,
+        y,
+    })
+}
+
+fn load_window_state(title: &str) -> Option<WindowState> {
+    let raw = std::fs::read_to_string(window_state_path(title)?).ok()?;
+    parse_window_state(&raw)
+}
+
+fn save_window_state(title: &str, window: &Window) {
+    if window.is_minimized() || window.is_maximized() {
+        return;
+    }
+    let Some(path) = window_state_path(title) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    if size.width < 200.0 || size.height < 150.0 {
+        return;
+    }
+    let pos = window.outer_position().ok();
+    let json = match pos {
+        Some(p) => format!(
+            "{{\"width\":{:.0},\"height\":{:.0},\"x\":{},\"y\":{}}}",
+            size.width, size.height, p.x, p.y
+        ),
+        None => format!("{{\"width\":{:.0},\"height\":{:.0}}}", size.width, size.height),
+    };
+    let _ = std::fs::write(path, json);
+}
+
+fn is_allowed_in_app(url: &str) -> bool {
+    if url.starts_with("about:")
+        || url.starts_with("data:")
+        || url.starts_with("blob:")
+        || url.starts_with("sverust://")
+    {
+        return true;
+    }
+    if let Ok(parsed) = Url::parse(url)
+        && let Some(host) = parsed.host_str()
+    {
+        return host.eq_ignore_ascii_case("sverust.localhost")
+            || host.eq_ignore_ascii_case("localhost");
+    }
+    false
+}
+
+fn open_external_url(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
 
@@ -75,6 +219,8 @@ pub struct DesktopOptions {
     pub maximized: bool,
     pub devtools: bool,
     pub disable_gpu: bool,
+    pub remember_window: bool,
+    pub open_external_links: bool,
     pub initial_path: String,
 }
 
@@ -96,6 +242,8 @@ impl DesktopOptions {
             maximized: false,
             devtools: cfg!(debug_assertions),
             disable_gpu: false,
+            remember_window: true,
+            open_external_links: true,
             initial_path: "/".to_string(),
         }
     }
@@ -129,6 +277,16 @@ impl DesktopOptions {
 
     pub fn disable_gpu(mut self, disabled: bool) -> Self {
         self.disable_gpu = disabled;
+        self
+    }
+
+    pub fn remember_window(mut self, enabled: bool) -> Self {
+        self.remember_window = enabled;
+        self
+    }
+
+    pub fn open_external_links(mut self, enabled: bool) -> Self {
+        self.open_external_links = enabled;
         self
     }
 
@@ -257,6 +415,7 @@ fn attach_process_failed_handler(_webview: &WebView, _proxy: EventLoopProxy<Desk
 #[cfg(not(target_os = "windows"))]
 fn set_memory_level(_webview: &WebView, _low: bool) {}
 
+#[allow(clippy::too_many_arguments)]
 fn build_desktop_webview(
     window: &Window,
     router: Router,
@@ -264,6 +423,7 @@ fn build_desktop_webview(
     start_url: &str,
     devtools: bool,
     disable_gpu: bool,
+    open_external_links: bool,
     proxy: EventLoopProxy<DesktopEvent>,
 ) -> io::Result<WebView> {
     let mut wv_builder = WebViewBuilder::new()
@@ -279,6 +439,21 @@ fn build_desktop_webview(
         )
         .with_url(start_url)
         .with_devtools(devtools);
+    if open_external_links {
+        wv_builder = wv_builder
+            .with_new_window_req_handler(|url, _features| {
+                open_external_url(&url);
+                NewWindowResponse::Deny
+            })
+            .with_navigation_handler(|url| {
+                if is_allowed_in_app(&url) {
+                    true
+                } else {
+                    open_external_url(&url);
+                    false
+                }
+            });
+    }
     #[cfg(target_os = "windows")]
     if disable_gpu {
         use wry::WebViewBuilderExtWindows;
@@ -302,13 +477,6 @@ fn build_desktop_webview(
 
 impl App {
     /// Start the app as a native desktop window with **zero open network ports**.
-    ///
-    /// WebView requests (`sverust://localhost/...` / `http://sverust.localhost/...`)
-    /// are dispatched directly in memory into the Axum router via `wry`'s async custom
-    /// protocol handler (`tower::ServiceExt::oneshot`).
-    ///
-    /// Build-time flags (`--sverust-build-html`, `--sverust-prerender`) bypass the window
-    /// and delegate straight to [`App::serve`].
     pub fn serve_desktop(self) -> io::Result<()> {
         self.serve_desktop_with(DesktopOptions::default())
     }
@@ -352,13 +520,26 @@ impl App {
             }
         }
 
+        let saved = if options.remember_window {
+            load_window_state(&options.title)
+        } else {
+            None
+        };
+        let init_w = saved.map(|s| s.width).unwrap_or(options.width);
+        let init_h = saved.map(|s| s.height).unwrap_or(options.height);
+
         let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         let mut window_builder = WindowBuilder::new()
             .with_title(&options.title)
-            .with_inner_size(LogicalSize::new(options.width, options.height))
+            .with_inner_size(LogicalSize::new(init_w, init_h))
             .with_resizable(options.resizable)
             .with_maximized(options.maximized);
+        if let Some(s) = saved
+            && let (Some(x), Some(y)) = (s.x, s.y)
+        {
+            window_builder = window_builder.with_position(PhysicalPosition::new(x, y));
+        }
         if let (Some(mw), Some(mh)) = (options.min_width, options.min_height) {
             window_builder = window_builder.with_min_inner_size(LogicalSize::new(mw, mh));
         }
@@ -373,10 +554,13 @@ impl App {
             &start_url,
             options.devtools,
             disable_gpu,
+            options.open_external_links,
             proxy.clone(),
         )?);
         let mut recovery = CrashRecovery::new();
         let mut last_minimized = window.is_minimized();
+        let title_for_state = options.title.clone();
+        let remember_window = options.remember_window;
         let mut rt = Some(rt);
 
         event_loop.run(move |event, _, control_flow| {
@@ -386,6 +570,9 @@ impl App {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
+                    if remember_window {
+                        save_window_state(&title_for_state, &window);
+                    }
                     revalidator.close_streams();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -430,6 +617,7 @@ impl App {
                             &start_url,
                             options.devtools,
                             disable_gpu,
+                            options.open_external_links,
                             proxy.clone(),
                         ) {
                             Ok(wv) => webview = Some(wv),
@@ -458,7 +646,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{CrashRecovery, DesktopOptions, dispatch_protocol_request};
+    use super::{
+        CrashRecovery, DesktopOptions, dispatch_protocol_request, is_allowed_in_app,
+        parse_window_state,
+    };
     use axum::Router;
     use axum::extract::Query;
     use axum::http::{Method, Request, StatusCode};
@@ -474,6 +665,8 @@ mod tests {
             .maximized(true)
             .devtools(true)
             .disable_gpu(true)
+            .remember_window(false)
+            .open_external_links(false)
             .initial_path("dashboard");
         assert_eq!(opts.title, "My Tool");
         assert_eq!((opts.width, opts.height), (1280.0, 800.0));
@@ -482,7 +675,20 @@ mod tests {
         assert!(opts.maximized);
         assert!(opts.devtools);
         assert!(opts.disable_gpu);
+        assert!(!opts.remember_window);
+        assert!(!opts.open_external_links);
         assert_eq!(opts.initial_path, "/dashboard");
+    }
+
+    #[test]
+    fn parses_window_state_and_external_links() {
+        let st = parse_window_state(r#"{"width":1100,"height":750,"x":120,"y":60}"#).unwrap();
+        assert_eq!((st.width, st.height, st.x, st.y), (1100.0, 750.0, Some(120), Some(60)));
+        assert!(parse_window_state(r#"{"width":50,"height":50}"#).is_none());
+
+        assert!(is_allowed_in_app("http://sverust.localhost/items"));
+        assert!(is_allowed_in_app("sverust://localhost/"));
+        assert!(!is_allowed_in_app("https://github.com/Karniverse/sverust"));
     }
 
     #[test]
