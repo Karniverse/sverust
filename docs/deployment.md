@@ -103,16 +103,17 @@ linker = "C:\\Users\\<YOU>\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\
 
 Precedence: **CLI flags > env vars > `.sverust.config` / defaults**
 
-| Flag | Env Var | Default | Purpose |
-| --- | --- | --- | --- |
-| `--addr <HOST:PORT>` | `SVERUST_ADDR` | `127.0.0.1:3000` | Full bind address |
-| `--host <HOST>` | — | `127.0.0.1` | Bind host (`0.0.0.0` / `[::]` allowed without `SVERUST_PUBLIC_URL`; prints notice and uses loopback canonical URL) |
-| `--port <PORT>`, `-p` | — | `3000` | Bind port (`0..=65535`) |
-| `--workers <N>` | `SVERUST_WORKERS` | `1` | Persistent Boa worker threads |
-| `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `60` | Idle retirement timeout (`0` disables) |
-| — | `SVERUST_PUBLIC_URL` | `http://<addr>` | Canonical origin (set identically at build + runtime for static HTML hits) |
-| — | `SVERUST_STATIC_HTML` | enabled | Set `0` to bypass embedded/external static HTML |
-| — | `SVERUST_STATIC_DIR` | none | External prerender manifest directory |
+| Flag | Env Var | `.sverust.config` | Default | Purpose |
+| --- | --- | --- | --- | --- |
+| `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` | Full bind address |
+| `--host <HOST>` | — | `[server] host` | `127.0.0.1` | Bind host (`0.0.0.0` / `[::]` allowed without `SVERUST_PUBLIC_URL`; prints notice and uses loopback canonical URL) |
+| `--port <PORT>`, `-p` | `SVERUST_PORT` | `[server] port` | `3000` | Bind port (`0..=65535`) |
+| `--public-url <URL>` | `SVERUST_PUBLIC_URL` | `[server] public_url` | `http://<addr>` | Canonical origin (set identically at build + runtime for static HTML hits) |
+| `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` | Persistent Boa worker threads |
+| `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` | Idle retirement timeout (`0` disables) |
+| `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` | Built-in Tokio worker thread count |
+| — | `SVERUST_STATIC_HTML` | `static_html` | enabled | Set `0` to bypass embedded/external static HTML |
+| — | `SVERUST_STATIC_DIR` | — | none | External prerender manifest directory |
 | — | `SVERUST_RUNTIME_THREADS` | `1..=4` | Built-in Tokio worker thread count |
 
 ## `systemd` Service Example (Linux / ARM64)

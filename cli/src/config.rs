@@ -22,7 +22,13 @@ pub struct ServerConfig {
     #[serde(default = "default_port")]
     pub port: u16,
     #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
     pub workers: Option<usize>,
+    #[serde(default)]
+    pub idle_timeout: Option<u64>,
+    #[serde(default)]
+    pub runtime_threads: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -63,7 +69,10 @@ impl Default for ServerConfig {
         Self {
             host: default_host(),
             port: default_port(),
+            public_url: None,
             workers: None,
+            idle_timeout: None,
+            runtime_threads: None,
         }
     }
 }
@@ -122,6 +131,19 @@ impl Config {
             return Err(format!(
                 ".sverust.config: server.host `{host}` must not include a port"
             ));
+        }
+        if let Some(ref url) = self.server.public_url {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(format!(
+                    ".sverust.config: server.public_url `{url}` must start with `http://` or `https://`"
+                ));
+            }
+        }
+        if let Some(0) = self.server.workers {
+            return Err(".sverust.config: server.workers must be >= 1".into());
+        }
+        if let Some(0) = self.server.runtime_threads {
+            return Err(".sverust.config: server.runtime_threads must be >= 1".into());
         }
         if !is_valid_locale_tag(&self.i18n.default_locale) {
             return Err(format!(

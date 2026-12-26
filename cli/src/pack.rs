@@ -844,6 +844,10 @@ publish = false
 tao = "0.38"
 wry = "0.58"
 {tray_dep}
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
@@ -1008,24 +1012,10 @@ fn desktop_origin() -> &'static str {{
         "use std::borrow::Cow;\nuse wry::http::{Response, StatusCode, header};\n".to_string()
     };
 
-    let webview_build = if let Some(url) = remote_url {
+    let build_wv_body = if let Some(url) = remote_url {
         format!(
             r#"    let mut wv_builder = WebViewBuilder::new()
-        .with_url({url:?});
-    #[cfg(target_os = "windows")]
-    if should_disable_gpu(DEFAULT_DISABLE_GPU) {{
-        use wry::WebViewBuilderExtWindows;
-        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
-        if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {{
-            let trimmed = extra.trim();
-            if !trimmed.is_empty() {{
-                args.push(' ');
-                args.push_str(trimmed);
-            }}
-        }}
-        wv_builder = wv_builder.with_additional_browser_args(args);
-    }}
-    let _webview = wv_builder.build(&window)?;"#
+        .with_url({url:?});"#
         )
     } else {
         r#"    let start_url = format!("{}/", desktop_origin());
@@ -1033,26 +1023,16 @@ fn desktop_origin() -> &'static str {{
         .with_custom_protocol("sverust".to_string(), |_id, request| {
             serve_local(request.uri().path())
         })
-        .with_url(&start_url);
-    #[cfg(target_os = "windows")]
-    if should_disable_gpu(DEFAULT_DISABLE_GPU) {
-        use wry::WebViewBuilderExtWindows;
-        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
-        if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
-            let trimmed = extra.trim();
-            if !trimmed.is_empty() {
-                args.push(' ');
-                args.push_str(trimmed);
-            }
-        }
-        wv_builder = wv_builder.with_additional_browser_args(args);
-    }
-    let _webview = wv_builder.build(&window)?;"#
+        .with_url(&start_url);"#
             .to_string()
     };
 
-    let gpu_helper = format!(
+    let shared_helpers = format!(
         r#"const DEFAULT_DISABLE_GPU: bool = {disable_gpu};
+#[cfg(target_os = "windows")]
+const PROCESS_FAILED_BROWSER_EXITED: i32 = 0;
+#[cfg(target_os = "windows")]
+const PROCESS_FAILED_GPU_EXITED: i32 = 6;
 
 fn should_disable_gpu(default_disable: bool) -> bool {{
     let mut disable = default_disable;
@@ -1065,6 +1045,108 @@ fn should_disable_gpu(default_disable: bool) -> bool {{
     }}
     disable
 }}
+
+struct CrashRecovery {{
+    window_start: std::time::Instant,
+    attempts: u8,
+}}
+
+impl CrashRecovery {{
+    fn new() -> Self {{
+        Self {{
+            window_start: std::time::Instant::now(),
+            attempts: 0,
+        }}
+    }}
+
+    fn allow_retry(&mut self) -> bool {{
+        if self.window_start.elapsed() > std::time::Duration::from_secs(30) {{
+            self.window_start = std::time::Instant::now();
+            self.attempts = 0;
+        }}
+        if self.attempts < 3 {{
+            self.attempts += 1;
+            true
+        }} else {{
+            false
+        }}
+    }}
+}}
+
+#[cfg(target_os = "windows")]
+fn attach_process_failed_handler(webview: &WebView, proxy: EventLoopProxy<UserEvent>) {{
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND;
+    use webview2_com::ProcessFailedEventHandler;
+    use wry::WebViewExtWindows;
+
+    unsafe {{
+        if let Ok(core) = webview.controller().CoreWebView2() {{
+            let mut token = 0i64;
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {{
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+                if let Some(a) = args {{
+                    let _ = a.ProcessFailedKind(&mut kind);
+                }}
+                let _ = proxy.send_event(UserEvent::ProcessFailed(kind.0));
+                Ok(())
+            }}));
+            let _ = core.add_ProcessFailed(&handler, &mut token);
+        }}
+    }}
+}}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_process_failed_handler(_webview: &WebView, _proxy: EventLoopProxy<UserEvent>) {{}}
+
+#[cfg(target_os = "windows")]
+fn set_memory_level(webview: &WebView, low: bool) {{
+    use webview2_com::Microsoft::Web::WebView2::Win32::{{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    }};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    unsafe {{
+        if let Ok(core) = webview.controller().CoreWebView2() {{
+            if let Ok(v19) = core.cast::<ICoreWebView2_19>() {{
+                let level = if low {{
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                }} else {{
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                }};
+                let _ = v19.SetMemoryUsageTargetLevel(level);
+            }}
+        }}
+    }}
+}}
+
+#[cfg(not(target_os = "windows"))]
+fn set_memory_level(_webview: &WebView, _low: bool) {{}}
+
+fn build_webview(
+    window: &Window,
+    disable_gpu: bool,
+    proxy: EventLoopProxy<UserEvent>,
+) -> Result<WebView, Box<dyn std::error::Error>> {{
+{build_wv_body}
+    #[cfg(target_os = "windows")]
+    if disable_gpu {{
+        use wry::WebViewBuilderExtWindows;
+        let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu".to_string();
+        if let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {{
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() {{
+                args.push(' ');
+                args.push_str(trimmed);
+            }}
+        }}
+        wv_builder = wv_builder.with_additional_browser_args(args);
+    }}
+    let wv = wv_builder.build(window)?;
+    attach_process_failed_handler(&wv, proxy);
+    Ok(wv)
+}}
 "#
     );
 
@@ -1075,11 +1157,11 @@ fn should_disable_gpu(default_disable: bool) -> bool {{
 
 {imports}use tao::dpi::LogicalSize;
 use tao::event::{{Event, WindowEvent}};
-use tao::event_loop::{{ControlFlow, EventLoopBuilder}};
-use tao::window::{{Icon as WindowIcon, WindowBuilder}};
+use tao::event_loop::{{ControlFlow, EventLoopBuilder, EventLoopProxy}};
+use tao::window::{{Icon as WindowIcon, Window, WindowBuilder}};
 use tray_icon::menu::{{Menu, MenuEvent, MenuItem}};
 use tray_icon::{{Icon as TrayIconImg, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
-use wry::WebViewBuilder;
+use wry::{{WebView, WebViewBuilder}};
 
 const WINDOW_TITLE: &str = {title:?};
 const WINDOW_WIDTH: f64 = {width:?};
@@ -1087,18 +1169,19 @@ const WINDOW_HEIGHT: f64 = {height:?};
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = {icon_sz};
 
-{gpu_helper}"#
-        ) + &format!(
-            r#"
 #[derive(Debug)]
 enum UserEvent {{
     Tray(TrayIconEvent),
     Menu(MenuEvent),
+    #[allow(dead_code)]
+    ProcessFailed(i32),
 }}
 
 {protocol_section}
+{shared_helpers}
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let wv_proxy = event_loop.create_proxy();
 
     let tray_proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |event| {{
@@ -1128,9 +1211,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         .with_icon(tray_icon_img)
         .build()?;
 
-{webview_build}
-
+    let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
+    let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
+    let mut recovery = CrashRecovery::new();
     let mut visible = true;
+    let mut last_minimized = window.is_minimized();
+
     event_loop.run(move |event, _, control_flow| {{
         *control_flow = ControlFlow::Wait;
         match event {{
@@ -1139,6 +1225,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                 ..
             }} => {{
                 *control_flow = ControlFlow::Exit;
+            }}
+            Event::WindowEvent {{
+                event: WindowEvent::Resized(_),
+                ..
+            }} => {{
+                let is_min = window.is_minimized();
+                if is_min != last_minimized {{
+                    last_minimized = is_min;
+                    if let Some(wv) = webview.as_ref() {{
+                        set_memory_level(wv, !visible || is_min);
+                    }}
+                }}
             }}
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {{
                 button: MouseButton::Left,
@@ -1151,6 +1249,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                     window.set_minimized(false);
                     window.set_focus();
                 }}
+                if let Some(wv) = webview.as_ref() {{
+                    set_memory_level(wv, !visible || window.is_minimized());
+                }}
             }}
             Event::UserEvent(UserEvent::Menu(menu_event)) => {{
                 if menu_event.id == quit_item.id() {{
@@ -1162,10 +1263,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                         window.set_minimized(false);
                         window.set_focus();
                     }}
+                    if let Some(wv) = webview.as_ref() {{
+                        set_memory_level(wv, !visible || window.is_minimized());
+                    }}
                 }}
             }}
+            #[cfg(target_os = "windows")]
+            Event::UserEvent(UserEvent::ProcessFailed(kind)) => {{
+                if !recovery.allow_retry() {{
+                    return;
+                }}
+                if kind == PROCESS_FAILED_GPU_EXITED {{
+                    disable_gpu = true;
+                }}
+                let must_recreate =
+                    kind == PROCESS_FAILED_BROWSER_EXITED || kind == PROCESS_FAILED_GPU_EXITED;
+                let reloaded = if must_recreate {{
+                    false
+                }} else if let Some(wv) = webview.as_ref() {{
+                    use wry::WebViewExtWindows;
+                    unsafe {{ wv.controller().CoreWebView2().and_then(|c| c.Reload()).is_ok() }}
+                }} else {{
+                    false
+                }};
+                if !reloaded {{
+                    webview = None;
+                    if let Ok(wv) = build_webview(&window, disable_gpu, wv_proxy.clone()) {{
+                        if !visible || window.is_minimized() {{
+                            set_memory_level(&wv, true);
+                        }}
+                        webview = Some(wv);
+                    }}
+                }}
+            }}
+            #[cfg(not(target_os = "windows"))]
+            Event::UserEvent(UserEvent::ProcessFailed(_)) => {{
+                let _ = (&mut recovery, &mut disable_gpu);
+            }}
             _ => {{
-                let _ = (&window, &_webview, &_tray_icon);
+                let _ = (&window, &webview, &_tray_icon);
             }}
         }}
     }});
@@ -1179,9 +1315,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
 {imports}use tao::dpi::LogicalSize;
 use tao::event::{{Event, WindowEvent}};
-use tao::event_loop::{{ControlFlow, EventLoop}};
-use tao::window::{{Icon as WindowIcon, WindowBuilder}};
-use wry::WebViewBuilder;
+use tao::event_loop::{{ControlFlow, EventLoopBuilder, EventLoopProxy}};
+use tao::window::{{Icon as WindowIcon, Window, WindowBuilder}};
+use wry::{{WebView, WebViewBuilder}};
 
 const WINDOW_TITLE: &str = {title:?};
 const WINDOW_WIDTH: f64 = {width:?};
@@ -1189,10 +1325,17 @@ const WINDOW_HEIGHT: f64 = {height:?};
 const ICON_RGBA: &[u8] = include_bytes!("../assets/icon.rgba");
 const ICON_SIZE: u32 = {icon_sz};
 
-{gpu_helper}
+#[derive(Debug)]
+enum UserEvent {{
+    #[allow(dead_code)]
+    ProcessFailed(i32),
+}}
+
 {protocol_section}
+{shared_helpers}
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let wv_proxy = event_loop.create_proxy();
     let win_icon = WindowIcon::from_rgba(ICON_RGBA.to_vec(), ICON_SIZE, ICON_SIZE)?;
     let window = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
@@ -1200,18 +1343,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         .with_window_icon(Some(win_icon))
         .build(&event_loop)?;
 
-{webview_build}
+    let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
+    let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
+    let mut recovery = CrashRecovery::new();
+    let mut last_minimized = window.is_minimized();
 
     event_loop.run(move |event, _, control_flow| {{
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {{
-            event: WindowEvent::CloseRequested,
-            ..
-        }} = event
-        {{
-            *control_flow = ControlFlow::Exit;
-        }} else {{
-            let _ = (&window, &_webview);
+        match event {{
+            Event::WindowEvent {{
+                event: WindowEvent::CloseRequested,
+                ..
+            }} => {{
+                *control_flow = ControlFlow::Exit;
+            }}
+            Event::WindowEvent {{
+                event: WindowEvent::Resized(_),
+                ..
+            }} => {{
+                let is_min = window.is_minimized();
+                if is_min != last_minimized {{
+                    last_minimized = is_min;
+                    if let Some(wv) = webview.as_ref() {{
+                        set_memory_level(wv, is_min);
+                    }}
+                }}
+            }}
+            #[cfg(target_os = "windows")]
+            Event::UserEvent(UserEvent::ProcessFailed(kind)) => {{
+                if !recovery.allow_retry() {{
+                    return;
+                }}
+                if kind == PROCESS_FAILED_GPU_EXITED {{
+                    disable_gpu = true;
+                }}
+                let must_recreate =
+                    kind == PROCESS_FAILED_BROWSER_EXITED || kind == PROCESS_FAILED_GPU_EXITED;
+                let reloaded = if must_recreate {{
+                    false
+                }} else if let Some(wv) = webview.as_ref() {{
+                    use wry::WebViewExtWindows;
+                    unsafe {{ wv.controller().CoreWebView2().and_then(|c| c.Reload()).is_ok() }}
+                }} else {{
+                    false
+                }};
+                if !reloaded {{
+                    webview = None;
+                    if let Ok(wv) = build_webview(&window, disable_gpu, wv_proxy.clone()) {{
+                        if window.is_minimized() {{
+                            set_memory_level(&wv, true);
+                        }}
+                        webview = Some(wv);
+                    }}
+                }}
+            }}
+            #[cfg(not(target_os = "windows"))]
+            Event::UserEvent(UserEvent::ProcessFailed(_)) => {{
+                let _ = (&mut recovery, &mut disable_gpu);
+            }}
+            _ => {{
+                let _ = (&window, &webview);
+            }}
         }}
     }});
 }}

@@ -417,10 +417,24 @@ fn generate_routes_rs(manifest: &AppManifest, cfg: &Config, client_chunks: &[Str
         "    app = app.static_html_enabled({});\n",
         cfg.static_html
     ));
+    if let Some(ref url) = cfg.server.public_url {
+        rs.push_str(&format!("    app = app.default_public_url({url:?});\n"));
+    }
     if let Some(workers) = cfg.server.workers {
         rs.push_str(&format!(
             "    app = app.with_boa_workers({});\n",
             workers.max(1)
+        ));
+    }
+    if let Some(idle_secs) = cfg.server.idle_timeout {
+        rs.push_str(&format!(
+            "    app = app.with_boa_idle_timeout(std::time::Duration::from_secs({idle_secs}));\n"
+        ));
+    }
+    if let Some(rt_threads) = cfg.server.runtime_threads {
+        rs.push_str(&format!(
+            "    app = app.with_runtime_threads({});\n",
+            rt_threads.max(1)
         ));
     }
     if !cfg.i18n.supported_locales.is_empty() {

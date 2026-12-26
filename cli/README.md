@@ -24,8 +24,8 @@ cargo sverust dev
 
 | Command | Description |
 | --- | --- |
-| `cargo sverust new [name] [opts]` | Scaffold full or `--minimal` app; interactive PM picker (`--pm <npm\|bun\|pnpm\|yarn\|none>`, `--no-install`, `-y`/`--yes`) |
-| `cargo sverust dev [options]` | Auto-prompt missing deps, bundle, run debug server, and auto-restart on edits (`--no-watch`, `--no-install`, `--pm`, `-y`, `--port`/`-p`, `--host`, `--addr`, `--workers`, `--idle-timeout`) |
+| `cargo sverust new [name] [opts]` | Scaffold full, `--minimal`, or `--desktop` (zero-port offline Rust + Svelte 5 window) app; interactive PM picker (`--pm <npm\|bun\|pnpm\|yarn\|none>`, `--no-install`, `-y`/`--yes`) |
+| `cargo sverust dev [options]` | Auto-prompt missing deps, warn on `Cargo.lock` `sverust` mismatch, bundle, run debug server, and auto-restart on edits (`--no-watch`, `--no-install`, `--pm`, `-y`, `--port`/`-p`, `--host`, `--addr`, `--public-url`, `--workers`, `--idle-timeout`, `--runtime-threads`) |
 | `cargo sverust build [--target TRIPLE]` | Bundle, generate static HTML on host, and compile release binary (auto-uses `cargo zigbuild` / bundled `rust-lld`) |
 | `cargo sverust pack [src] [options]` | Pack a static folder, single self-contained `.html` file, or `http(s)://` URL (`--desktop`) into a zero-JS HTTP binary or standalone no-port window with default/custom icon (`.exe`, taskbar & tray) (`--dir`, `--name`, `--out`, `--target`, `--no-build`, `--spa`/`--no-spa`, `--host`, `--port`/`-p`, `--desktop`, `--title`, `--width`, `--height`, `--icon`, `--no-tray`) |
 | `cargo sverust check` | Validate config/routes and run local `svelte-check` / `tsc` |

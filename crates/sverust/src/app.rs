@@ -186,6 +186,7 @@ pub struct App {
     static_paths_override: Vec<String>,
     static_html_enabled: bool,
     default_addr: String,
+    default_public_url: Option<String>,
     revalidator: Revalidator,
 }
 
@@ -223,12 +224,19 @@ impl App {
             static_paths_override: Vec::new(),
             static_html_enabled: true,
             default_addr: "127.0.0.1:3000".to_string(),
+            default_public_url: None,
             revalidator: Revalidator::new(256),
         }
     }
 
     pub fn default_address(mut self, addr: impl Into<String>) -> Self {
         self.default_addr = addr.into();
+        self
+    }
+
+    /// Default canonical public URL (overridden by `SVERUST_PUBLIC_URL` or `--public-url`).
+    pub fn default_public_url(mut self, url: impl Into<String>) -> Self {
+        self.default_public_url = Some(url.into());
         self
     }
 
@@ -790,12 +798,16 @@ impl App {
 
     /// Generate build-time static HTML files and write `dist/static-html.rs`.
     pub async fn run_static_build(self) -> io::Result<()> {
-        let addr_str =
-            std::env::var("SVERUST_ADDR").unwrap_or_else(|_| self.default_addr.clone());
-        let public_url_str = std::env::var("SVERUST_PUBLIC_URL")
-            .unwrap_or_else(|_| format!("http://{addr_str}"));
-        let public_url = Url::parse(&public_url_str)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let addr_base = apply_port_env(
+            &std::env::var("SVERUST_ADDR").unwrap_or_else(|_| self.default_addr.clone()),
+        )?;
+        let addr_str = apply_addr_flags(&addr_base, &args)?;
+        let public_url = resolve_public_url(
+            &addr_str,
+            parse_public_url_flag(&args)?.as_deref(),
+            self.default_public_url.as_deref(),
+        )?;
 
         let out_dir = PathBuf::from("dist/static");
         let _ = std::fs::remove_dir_all(&out_dir);
@@ -886,18 +898,22 @@ impl App {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let rt_threads = std::env::var("SVERUST_RUNTIME_THREADS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&n| n >= 1)
-            .unwrap_or(self.runtime_threads);
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut rt_threads = self.runtime_threads;
+        if let Ok(raw) = std::env::var("SVERUST_RUNTIME_THREADS") {
+            rt_threads = parse_positive_usize("SVERUST_RUNTIME_THREADS", &raw)?;
+        }
+        if let Some(n) = parse_runtime_threads_flag(&args)? {
+            rt_threads = n;
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(rt_threads)
             .enable_all()
             .thread_stack_size(SSR_STACK_SIZE)
             .build()?;
-        let base_addr =
-            std::env::var("SVERUST_ADDR").unwrap_or_else(|_| default_address.to_string());
+        let base_addr = apply_port_env(
+            &std::env::var("SVERUST_ADDR").unwrap_or_else(|_| default_address.to_string()),
+        )?;
         rt.block_on(self.serve_async_with_shutdown(&base_addr, shutdown))
     }
 
@@ -910,8 +926,10 @@ impl App {
         F: Future<Output = ()> + Send + 'static,
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let resolved_address = apply_addr_flags(address, &args)?;
+        let base_addr = apply_port_env(address)?;
+        let resolved_address = apply_addr_flags(&base_addr, &args)?;
         let address = resolved_address.as_str();
+        let public_url_flag = parse_public_url_flag(&args)?;
 
         if let Ok(raw) = std::env::var("SVERUST_WORKERS") {
             self.boa_workers = parse_positive_usize("SVERUST_WORKERS", &raw)?;
@@ -928,7 +946,11 @@ impl App {
         }
 
         if let Some(dir) = prerender_arg() {
-            let public_url = resolve_public_url(address)?;
+            let public_url = resolve_public_url(
+                address,
+                public_url_flag.as_deref(),
+                self.default_public_url.as_deref(),
+            )?;
             let paths = self.static_paths();
             return self.prerender(public_url, paths, dir).await;
         }
@@ -942,7 +964,11 @@ impl App {
                 format!("invalid bind address `{address}`: {e}"),
             )
         })?;
-        let public_url = resolve_public_url(&addr.to_string())?;
+        let public_url = resolve_public_url(
+            &addr.to_string(),
+            public_url_flag.as_deref(),
+            self.default_public_url.as_deref(),
+        )?;
 
         let revalidator = self.revalidator();
         let shutdown_timeout = self.shutdown_timeout;
@@ -1121,6 +1147,83 @@ fn parse_u64(label: &str, raw: &str) -> io::Result<u64> {
     })
 }
 
+fn parse_runtime_threads_flag(args: &[String]) -> io::Result<Option<usize>> {
+    let mut threads = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--runtime-threads" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "missing value for `--runtime-threads`",
+                )
+            })?;
+            threads = Some(parse_positive_usize("--runtime-threads", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--runtime-threads=") {
+            threads = Some(parse_positive_usize("--runtime-threads", val)?);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(threads)
+}
+
+fn parse_public_url_flag(args: &[String]) -> io::Result<Option<String>> {
+    let mut url = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--public-url" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing value for `--public-url`")
+            })?;
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--public-url cannot be empty",
+                ));
+            }
+            url = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--public-url=") {
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--public-url cannot be empty",
+                ));
+            }
+            url = Some(val.to_string());
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(url)
+}
+
+fn apply_port_env(base_addr: &str) -> io::Result<String> {
+    let Ok(raw) = std::env::var("SVERUST_PORT") else {
+        return Ok(base_addr.to_string());
+    };
+    let port = parse_port(&raw).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid SVERUST_PORT: {e}"),
+        )
+    })?;
+    let (host, _) = split_host_port(base_addr);
+    Ok(format_host_port(&host, port))
+}
+
 fn parse_worker_flags(args: &[String]) -> io::Result<(Option<usize>, Option<u64>)> {
     let mut workers = None;
     let mut idle = None;
@@ -1288,18 +1391,25 @@ fn default_public_url_for_addr(address: &str) -> (String, bool) {
     (format!("http://{address}"), false)
 }
 
-fn resolve_public_url(address: &str) -> io::Result<Url> {
-    let raw = match std::env::var("SVERUST_PUBLIC_URL") {
-        Ok(v) => v,
-        Err(_) => {
-            let (fallback, used_unspecified_fallback) = default_public_url_for_addr(address);
-            if used_unspecified_fallback {
-                eprintln!(
-                    "[sverust] note: SVERUST_PUBLIC_URL not set for {address}; using {fallback} for canonical URLs"
-                );
-            }
-            fallback
+fn resolve_public_url(
+    address: &str,
+    cli_flag: Option<&str>,
+    config_default: Option<&str>,
+) -> io::Result<Url> {
+    let raw = if let Some(v) = cli_flag {
+        v.to_string()
+    } else if let Ok(v) = std::env::var("SVERUST_PUBLIC_URL") {
+        v
+    } else if let Some(v) = config_default {
+        v.to_string()
+    } else {
+        let (fallback, used_unspecified_fallback) = default_public_url_for_addr(address);
+        if used_unspecified_fallback {
+            eprintln!(
+                "[sverust] note: SVERUST_PUBLIC_URL not set for {address}; using {fallback} for canonical URLs"
+            );
         }
+        fallback
     };
     let url = Url::parse(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     validate_public_url(&url)?;
@@ -1455,5 +1565,35 @@ mod tests {
         assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--port", "70000"])).is_err());
         assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--host", "127.0.0.1:8080"])).is_err());
         assert!(apply_addr_flags("127.0.0.1:3000", &args(&["--addr", "not-an-addr"])).is_err());
+    }
+
+    #[test]
+    fn parses_public_url_and_runtime_threads_flags() {
+        use super::{parse_public_url_flag, parse_runtime_threads_flag};
+        assert_eq!(parse_public_url_flag(&args(&[])).unwrap(), None);
+        assert_eq!(
+            parse_public_url_flag(&args(&["--public-url", "https://example.com"])).unwrap(),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            parse_public_url_flag(&args(&["--public-url=https://a.test"])).unwrap(),
+            Some("https://a.test".to_string())
+        );
+        assert_eq!(
+            parse_public_url_flag(&args(&["--", "--public-url", "https://ignored.test"])).unwrap(),
+            None
+        );
+        assert!(parse_public_url_flag(&args(&["--public-url="])).is_err());
+
+        assert_eq!(parse_runtime_threads_flag(&args(&[])).unwrap(), None);
+        assert_eq!(
+            parse_runtime_threads_flag(&args(&["--runtime-threads", "2"])).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            parse_runtime_threads_flag(&args(&["--runtime-threads=4"])).unwrap(),
+            Some(4)
+        );
+        assert!(parse_runtime_threads_flag(&args(&["--runtime-threads", "0"])).is_err());
     }
 }

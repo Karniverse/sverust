@@ -15,6 +15,7 @@ App::new(default_locale: &str, assets: Assets) -> App
 
 ### Builder Methods
 - `.default_address(addr)` — Fallback bind address before env/flags.
+- `.default_public_url(url)` — Fallback canonical public URL before `SVERUST_PUBLIC_URL` / `--public-url`.
 - `.supported_locales(iter)` — Allowed `{locale}` tags (default locale is always allowed).
 - `.page(route, handler)` — Register `GET` Axum handler for a compiled page route.
 - `.file_page(route)` — Register loader-free page route (`{ params }`).

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-pub fn scaffold(name: &str, minimal: bool) -> Result<(), String> {
+pub fn scaffold(name: &str, minimal: bool, desktop: bool) -> Result<(), String> {
     let dir = Path::new(name);
     if dir.exists() {
         return Err(format!("directory `{name}` already exists"));
@@ -9,8 +9,34 @@ pub fn scaffold(name: &str, minimal: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir.join("app")).map_err(|e| e.to_string())?;
 
     let sverust_version = env!("CARGO_PKG_VERSION");
-    let cargo_toml = format!(
-        r#"[package]
+    let cargo_toml = if desktop {
+        format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["desktop"]
+desktop = ["sverust/desktop"]
+
+[dependencies]
+axum = "0.8"
+serde_json = "1"
+sverust = "{sverust_version}"
+
+# Uncomment for smallest single binaries:
+# [profile.release]
+# opt-level = "z"
+# lto = true
+# codegen-units = 1
+# panic = "abort"
+# strip = true
+"#
+        )
+    } else {
+        format!(
+            r#"[package]
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
@@ -26,7 +52,8 @@ sverust = "{sverust_version}"
 # panic = "abort"
 # strip = true
 "#
-    );
+        )
+    };
     let package_json = format!(
         r#"{{
   "name": "{name}",
@@ -39,7 +66,8 @@ sverust = "{sverust_version}"
 }}
 "#
     );
-    let config_toml = r#"static_html = true
+    let config_toml = if desktop {
+        r#"static_html = false
 
 [server]
 host = "127.0.0.1"
@@ -49,11 +77,66 @@ port = 3000
 [i18n]
 default_locale = "en"
 supported_locales = ["en"]
-"#;
-    let main_rs = r#"fn main() -> std::io::Result<()> {
+"#
+    } else {
+        r#"static_html = true
+
+[server]
+host = "127.0.0.1"
+port = 3000
+# workers = 1
+
+[i18n]
+default_locale = "en"
+supported_locales = ["en"]
+"#
+    };
+    let main_rs = if desktop {
+        format!(
+            r#"#![cfg_attr(all(not(debug_assertions), feature = "desktop"), windows_subsystem = "windows")]
+
+use axum::Json;
+use axum::routing::get;
+use serde_json::json;
+
+async fn system_info() -> Json<serde_json::Value> {{
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    Json(json!({{
+        "app": "{name}",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cpus": cpus,
+        "cwd": cwd,
+        "mode": if cfg!(feature = "desktop") {{ "desktop (zero-port)" }} else {{ "server" }}
+    }}))
+}}
+
+fn main() -> std::io::Result<()> {{
+    let app = sverust::app!()
+        .api("/api/system-info", get(system_info));
+
+    #[cfg(feature = "desktop")]
+    return app.serve_desktop_with(
+        sverust::DesktopOptions::new("{name}").size(1040.0, 720.0),
+    );
+
+    #[cfg(not(feature = "desktop"))]
+    app.serve()
+}}
+"#
+        )
+    } else {
+        r#"fn main() -> std::io::Result<()> {
     sverust::app!().serve()
 }
-"#;
+"#
+        .to_string()
+    };
     let gitignore = "/target/\n/dist/\nnode_modules/\n.env\n.env.*\n!.env.example\n";
 
     std::fs::write(dir.join("Cargo.toml"), cargo_toml).map_err(|e| e.to_string())?;
@@ -62,12 +145,178 @@ supported_locales = ["en"]
     std::fs::write(dir.join("src/main.rs"), main_rs).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(".gitignore"), gitignore).map_err(|e| e.to_string())?;
 
-    if minimal {
+    if desktop {
+        write_desktop(dir, name, sverust_version)?;
+    } else if minimal {
         write_minimal(dir, name)?;
     } else {
         write_full(dir, name, sverust_version)?;
     }
 
+    Ok(())
+}
+
+fn write_desktop(dir: &Path, name: &str, version: &str) -> Result<(), String> {
+    let style_css = r#"*, *::before, *::after { box-sizing: border-box; }
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #0f1117;
+  color: #e5e7eb;
+  line-height: 1.6;
+}
+main {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem;
+}
+h1 { margin: 0 0 0.35rem; font-size: 1.9rem; }
+.sub { color: #9ca3af; margin: 0 0 1.75rem; }
+.card {
+  background: #171a23;
+  border: 1px solid #262b38;
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  margin-bottom: 1rem;
+}
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+button {
+  font: inherit;
+  padding: 0.5rem 0.95rem;
+  border-radius: 0.5rem;
+  border: 1px solid #ea580c;
+  background: #ea580c;
+  color: #fff;
+  cursor: pointer;
+}
+button.secondary {
+  background: transparent;
+  color: #e5e7eb;
+  border-color: #374151;
+}
+button:hover { opacity: 0.92; }
+pre {
+  margin: 0.9rem 0 0;
+  padding: 0.85rem;
+  border-radius: 0.5rem;
+  background: #0b0d12;
+  border: 1px solid #262b38;
+  overflow-x: auto;
+  font-size: 0.85rem;
+}
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+.err { color: #f87171; margin-top: 0.6rem; }
+"#;
+    let layout_svelte = r#"<script>
+  let { children } = $props();
+</script>
+
+<main>
+  {@render children?.()}
+</main>
+"#;
+    let page_svelte = format!(
+        r#"<script>
+  import {{ onMount }} from 'svelte';
+
+  let count = $state(0);
+  let info = $state(null);
+  let error = $state('');
+  let loading = $state(false);
+
+  async function loadSystemInfo() {{
+    loading = true;
+    error = '';
+    try {{
+      const res = await fetch('/api/system-info');
+      if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+      info = await res.json();
+    }} catch (err) {{
+      error = String(err);
+    }} finally {{
+      loading = false;
+    }}
+  }}
+
+  onMount(() => {{
+    loadSystemInfo();
+  }});
+</script>
+
+<svelte:head>
+  <title>{name} — Sverust Desktop</title>
+</svelte:head>
+
+<h1>{name}</h1>
+<p class="sub">Offline Rust + Svelte 5 desktop app (Sverust v{version} — zero open network ports).</p>
+
+<section class="card">
+  <h2>Local Rust Backend (<code>/api/system-info</code>)</h2>
+  <div class="row">
+    <button type="button" onclick={{loadSystemInfo}} disabled={{loading}}>
+      {{loading ? 'Loading...' : 'Refresh from Rust'}}
+    </button>
+    <button type="button" class="secondary" onclick={{() => (count += 1)}}>
+      Svelte Counter: {{count}}
+    </button>
+  </div>
+  {{#if error}}
+    <p class="err">{{error}}</p>
+  {{:else if info}}
+    <pre>{{JSON.stringify(info, null, 2)}}</pre>
+  {{/if}}
+</section>
+
+<section class="card">
+  <h2>Next Steps</h2>
+  <p>Add offline Rust endpoints (files, SQLite, <code>ffmpeg</code>, serial/USB) in <code>src/main.rs</code> using <code>.api(...)</code> and call them normally with <code>fetch('/api/...')</code> from <code>app/page.svelte</code>.</p>
+</section>
+"#
+    );
+    let not_found_svelte = r#"<svelte:head>
+  <title>404 — Not Found</title>
+</svelte:head>
+
+<h1>404 — Page not found</h1>
+<p><a href="/" data-sverust-link>Go home</a></p>
+"#;
+    let readme = format!(
+        r#"# {name}
+
+Offline [Sverust](https://crates.io/crates/sverust) desktop app (Rust + Axum 0.8 + Svelte 5 + OS WebView with **zero open network ports**).
+
+## Commands
+
+```sh
+cargo sverust dev                                      # Bundle & launch desktop window
+cargo sverust build                                    # Release desktop binary
+./target/release/{name} --disable-gpu                  # Optional WebView2 software mode (Windows)
+./target/release/{name} --enable-gpu                   # Re-enable GPU rendering
+
+# Build the exact same app as a headless web server (zero GUI/WebView deps):
+cargo build --release --no-default-features
+```
+
+## Editing
+
+- Rust API routes (local files, SQLite, hardware, subprocesses): `src/main.rs`
+- Svelte 5 UI: `app/page.svelte`, `app/style.css`
+- Window options (title, size, `disable_gpu`): `sverust::DesktopOptions` in `src/main.rs`
+
+Docs: https://github.com/Karniverse/sverust/tree/main/docs
+"#
+    );
+
+    std::fs::write(dir.join("app/style.css"), style_css).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("app/layout.svelte"), layout_svelte).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("app/page.svelte"), page_svelte).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("app/not-found.svelte"), not_found_svelte)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("README.md"), readme).map_err(|e| e.to_string())?;
     Ok(())
 }
 

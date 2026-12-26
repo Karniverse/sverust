@@ -24,7 +24,13 @@ pub struct ServerConfig {
     #[serde(default = "default_port")]
     pub port: u16,
     #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
     pub workers: Option<usize>,
+    #[serde(default)]
+    pub idle_timeout: Option<u64>,
+    #[serde(default)]
+    pub runtime_threads: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,7 +71,10 @@ impl Default for ServerConfig {
         Self {
             host: default_host(),
             port: default_port(),
+            public_url: None,
             workers: None,
+            idle_timeout: None,
+            runtime_threads: None,
         }
     }
 }

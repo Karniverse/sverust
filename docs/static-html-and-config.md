@@ -11,7 +11,10 @@ static_paths = ["/items/boa-engine"]
 [server]
 host = "127.0.0.1"
 port = 3000
-workers = 1 # Optional; defaults to 1
+public_url = "https://example.com" # Optional; overridden by SVERUST_PUBLIC_URL / --public-url
+workers = 1                        # Optional; defaults to 1
+idle_timeout = 60                  # Optional seconds; 0 disables idle retirement
+runtime_threads = 2                # Optional Tokio worker threads (default 1..=4)
 
 [i18n]
 default_locale = "en"
@@ -24,7 +27,10 @@ supported_locales = ["en", "pt-BR"]
 | `static_paths` | `string[]` | `[]` | Additional concrete paths (with loaders or params) to prerender |
 | `server.host` | string | `"127.0.0.1"` | Bind IP/hostname without port (IPv6 allowed, e.g. `"[::1]"`) |
 | `server.port` | `u16` | `3000` | Listen port (`0..=65535`) |
+| `server.public_url` | string? | `http://<addr>` | Default canonical public origin (`http://` or `https://`) |
 | `server.workers` | `usize?` | `1` | Persistent Boa worker threads |
+| `server.idle_timeout` | `u64?` | `60` | Seconds before idle Boa workers exit (`0` disables) |
+| `server.runtime_threads` | `usize?` | `1..=4` | Built-in Tokio worker threads |
 | `i18n.default_locale` | string | `"en"` | Default BCP-47 locale (hyphens only; underscores rejected) |
 | `i18n.supported_locales` | `string[]` | `[]` | Allowed tags for `{locale}` segments |
 

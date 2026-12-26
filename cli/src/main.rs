@@ -22,6 +22,67 @@ struct CargoPackage {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct CargoLock {
+    #[serde(default)]
+    package: Vec<CargoLockPackage>,
+}
+
+#[derive(Deserialize)]
+struct CargoLockPackage {
+    name: String,
+    version: String,
+}
+
+fn find_locked_sverust_version(root: &Path) -> Option<(PathBuf, String)> {
+    let mut dir = Some(root);
+    while let Some(cur) = dir {
+        let lock_path = cur.join("Cargo.lock");
+        if lock_path.is_file() {
+            let raw = std::fs::read_to_string(&lock_path).ok()?;
+            let parsed: CargoLock = toml::from_str(&raw).ok()?;
+            if let Some(pkg) = parsed.package.into_iter().find(|p| p.name == "sverust") {
+                return Some((lock_path, pkg.version));
+            }
+            return None;
+        }
+        dir = cur.parent();
+    }
+    None
+}
+
+fn version_mismatch_warning(cli_ver: &str, locked_ver: &str) -> Option<String> {
+    if cli_ver == locked_ver {
+        return None;
+    }
+    fn parse_mm(v: &str) -> (&str, &str) {
+        let mut parts = v.split('.');
+        let major = parts.next().unwrap_or("0");
+        let minor = parts.next().unwrap_or("0");
+        (major, minor)
+    }
+    let (cm, cn) = parse_mm(cli_ver);
+    let (lm, ln) = parse_mm(locked_ver);
+    if (cm, cn) != (lm, ln) {
+        Some(format!(
+            "cargo-sverust v{cli_ver} does not match locked `sverust` v{locked_ver} in Cargo.lock. Update `sverust = \"{cli_ver}\"` in Cargo.toml and run `cargo update -p sverust` (or install matching cargo-sverust)."
+        ))
+    } else {
+        Some(format!(
+            "cargo-sverust v{cli_ver} differs from locked `sverust` v{locked_ver} in Cargo.lock. Run `cargo update -p sverust` if generated code uses newer library APIs."
+        ))
+    }
+}
+
+fn warn_if_sverust_version_mismatch(root: &Path) {
+    let Some((_lock, locked_ver)) = find_locked_sverust_version(root) else {
+        return;
+    };
+    if let Some(msg) = version_mismatch_warning(env!("CARGO_PKG_VERSION"), &locked_ver) {
+        eprintln!("[sverust] WARNING: {msg}");
+    }
+}
+
 fn read_bin_name(root: &Path) -> Result<String, String> {
     let raw = std::fs::read_to_string(root.join("Cargo.toml"))
         .map_err(|e| format!("failed to read Cargo.toml: {e}"))?;
@@ -155,6 +216,13 @@ fn cmd_doctor(root: &Path) -> Result<(), String> {
 
     let pkg = read_bin_name(root)?;
     println!("  [OK] Cargo.toml package `{pkg}`");
+    if let Some((_lock, locked_ver)) = find_locked_sverust_version(root) {
+        if let Some(msg) = version_mismatch_warning(env!("CARGO_PKG_VERSION"), &locked_ver) {
+            println!("  [WARN] {msg}");
+        } else {
+            println!("  [OK] Cargo.lock `sverust` v{locked_ver} matches CLI");
+        }
+    }
 
     let cfg = config::Config::load(root)?;
     println!(
@@ -317,6 +385,7 @@ fn stop_child(child: &mut Option<Child>) {
 struct NewOptions {
     name: String,
     minimal: bool,
+    desktop: bool,
     pm: Option<pm::PmChoice>,
     no_install: bool,
     assume_yes: bool,
@@ -331,6 +400,7 @@ fn parse_pm_flag_value(flag: &str, val: &str) -> Result<pm::PmChoice, String> {
 fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
     let mut name: Option<String> = None;
     let mut minimal = false;
+    let mut desktop = false;
     let mut explicit_pm = None;
     let mut no_install = false;
     let mut assume_yes = false;
@@ -340,6 +410,9 @@ fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
         let arg = args[i].as_str();
         if arg == "--minimal" {
             minimal = true;
+            i += 1;
+        } else if arg == "--desktop" {
+            desktop = true;
             i += 1;
         } else if arg == "--no-install" {
             no_install = true;
@@ -358,7 +431,7 @@ fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust new` (supported: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes)"
+                "unknown flag `{arg}` for `cargo sverust new` (supported: --desktop, --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes)"
             ));
         } else if name.is_none() {
             name = Some(arg.to_string());
@@ -371,6 +444,7 @@ fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
     Ok(NewOptions {
         name: name.unwrap_or_else(|| "my-app".to_string()),
         minimal,
+        desktop,
         pm: explicit_pm,
         no_install,
         assume_yes,
@@ -378,9 +452,15 @@ fn parse_new_args(args: &[String]) -> Result<NewOptions, String> {
 }
 
 fn cmd_new(opts: &NewOptions) -> Result<(), String> {
-    template::scaffold(&opts.name, opts.minimal)?;
+    template::scaffold(&opts.name, opts.minimal, opts.desktop)?;
     let app_dir = Path::new(&opts.name);
-    let kind = if opts.minimal { "minimal" } else { "full (with /docs)" };
+    let kind = if opts.desktop {
+        "desktop (zero-port OS WebView)"
+    } else if opts.minimal {
+        "minimal"
+    } else {
+        "full (with /docs)"
+    };
     println!("Created Sverust {kind} app `{}`.", opts.name);
 
     let choice = pm::choose_package_manager(
@@ -509,12 +589,50 @@ fn parse_dev_args(args: &[String]) -> Result<DevOptions, String> {
                 .map_err(|_| format!("invalid `--idle-timeout` value `{val}` (expected integer seconds >= 0)"))?;
             opts.server_args.push(arg.to_string());
             i += 1;
+        } else if arg == "--public-url" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--public-url`".to_string())?;
+            if val.trim().is_empty() {
+                return Err("`--public-url` cannot be empty".into());
+            }
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--public-url=") {
+            if val.trim().is_empty() {
+                return Err("`--public-url` cannot be empty".into());
+            }
+            opts.server_args.push(arg.to_string());
+            i += 1;
+        } else if arg == "--runtime-threads" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--runtime-threads`".to_string())?;
+            let n: usize = val
+                .parse()
+                .map_err(|_| format!("invalid `--runtime-threads` value `{val}` (expected integer >= 1)"))?;
+            if n == 0 {
+                return Err("invalid `--runtime-threads` value `0` (expected integer >= 1)".into());
+            }
+            opts.server_args.push(arg.to_string());
+            opts.server_args.push(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--runtime-threads=") {
+            let n: usize = val
+                .parse()
+                .map_err(|_| format!("invalid `--runtime-threads` value `{val}` (expected integer >= 1)"))?;
+            if n == 0 {
+                return Err("invalid `--runtime-threads` value `0` (expected integer >= 1)".into());
+            }
+            opts.server_args.push(arg.to_string());
+            i += 1;
         } else if arg == "--" {
             opts.server_args.extend(args[i + 1..].iter().cloned());
             break;
         } else {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --no-install, --pm, -y/--yes, --port/-p, --host, --addr, --workers, --idle-timeout)"
+                "unknown flag `{arg}` for `cargo sverust dev` (supported: --no-watch, --no-install, --pm, -y/--yes, --port/-p, --host, --addr, --public-url, --workers, --idle-timeout, --runtime-threads)"
             ));
         }
     }
@@ -572,6 +690,7 @@ fn build_and_spawn_dev(root: &Path, bin_name: &str, server_args: &[String]) -> R
 fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
     ensure_deps_installed(root, opts)?;
     let bin_name = read_bin_name(root)?;
+    warn_if_sverust_version_mismatch(root);
 
     if !opts.watch {
         let mut child = build_and_spawn_dev(root, &bin_name, &opts.server_args)?;
@@ -719,6 +838,7 @@ fn cmd_build(root: &Path, target: Option<&str>) -> Result<(), String> {
     let cfg = config::Config::load(root)?;
     let manifest = discovery::discover(root)?;
     let bin_name = read_bin_name(root)?;
+    warn_if_sverust_version_mismatch(root);
 
     bundler::write_empty_static_html_rs(root)?;
     let build_id = bundler::build_bundles(root, &manifest, &cfg, true)?;
@@ -873,11 +993,11 @@ fn main() -> ExitCode {
             println!();
             println!("Commands:");
             println!("  new [name] [opts]  Scaffold a new Sverust app (full welcome + offline /docs)");
-            println!("                     Options: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes");
+            println!("                     Options: --desktop, --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes");
             println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
             println!("                     Options: --no-watch, --no-install, --pm <tool>, -y/--yes");
-            println!("                              --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>");
-            println!("                              --workers <N>, --idle-timeout <SECS>");
+            println!("                              --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>, --public-url <URL>");
+            println!("                              --workers <N>, --idle-timeout <SECS>, --runtime-threads <N>");
             println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
             println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
             println!("  pack [src] [opts]  Pack a static Svelte/Vite/SvelteKit folder, single");
@@ -926,14 +1046,16 @@ mod tests {
             }
         );
 
-        let eq = parse_dev_args(&args(&["--port=4567", "--addr=127.0.0.1:4567", "--workers=3", "--idle-timeout=0"])).unwrap();
+        let eq = parse_dev_args(&args(&["--port=4567", "--addr=127.0.0.1:4567", "--public-url=https://example.com", "--workers=3", "--idle-timeout=0", "--runtime-threads=2"])).unwrap();
         assert!(eq.watch);
-        assert_eq!(eq.server_args, args(&["--port=4567", "--addr=127.0.0.1:4567", "--workers=3", "--idle-timeout=0"]));
+        assert_eq!(eq.server_args, args(&["--port=4567", "--addr=127.0.0.1:4567", "--public-url=https://example.com", "--workers=3", "--idle-timeout=0", "--runtime-threads=2"]));
 
         assert!(parse_dev_args(&args(&["--port"])).is_err());
         assert!(parse_dev_args(&args(&["--port", "nope"])).is_err());
+        assert!(parse_dev_args(&args(&["--public-url="])).is_err());
         assert!(parse_dev_args(&args(&["--workers", "0"])).is_err());
         assert!(parse_dev_args(&args(&["--idle-timeout", "abc"])).is_err());
+        assert!(parse_dev_args(&args(&["--runtime-threads", "0"])).is_err());
         assert!(parse_dev_args(&args(&["--pm", "deno"])).is_err());
         assert!(parse_dev_args(&args(&["--wat"])).is_err());
     }
@@ -948,11 +1070,16 @@ mod tests {
             NewOptions {
                 name: "demo".into(),
                 minimal: true,
+                desktop: false,
                 pm: Some(PmChoice::Use(PackageManager::Bun)),
                 no_install: false,
                 assume_yes: true,
             }
         );
+        let desk = parse_new_args(&args(&["my-tool", "--desktop", "--no-install"])).unwrap();
+        assert!(desk.desktop);
+        assert_eq!(desk.name, "my-tool");
+        assert!(desk.no_install);
         assert_eq!(
             parse_new_args(&args(&["--no-install"])).unwrap().name,
             "my-app"
@@ -975,5 +1102,15 @@ mod tests {
         );
         assert!(parse_build_target(&args(&["--target"])).is_err());
         assert!(parse_build_target(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn detects_cli_vs_lock_version_mismatch() {
+        use super::version_mismatch_warning;
+        assert!(version_mismatch_warning("0.3.10", "0.3.10").is_none());
+        let patch = version_mismatch_warning("0.3.10", "0.3.6").unwrap();
+        assert!(patch.contains("cargo update -p sverust"));
+        let minor = version_mismatch_warning("0.4.0", "0.3.10").unwrap();
+        assert!(minor.contains("Cargo.toml"));
     }
 }

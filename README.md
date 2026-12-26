@@ -25,7 +25,8 @@ Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — 
 ```sh
 cargo install cargo-sverust --locked
 cargo sverust new my-app           # Full starter (/ welcome + offline /docs) + interactive PM install
-# Options: --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y
+cargo sverust new my-tool --desktop # Offline full-stack Rust + Svelte 5 desktop app (zero open ports)
+# Options: --desktop, --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y
 cd my-app
 cargo sverust dev
 ```
@@ -79,11 +80,11 @@ cargo sverust dev --port 8080 --no-watch
 | Setting | CLI Flag | Env Var | `.sverust.config` | Default |
 | --- | --- | --- | --- | --- |
 | Listen address | `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` |
-| Listen port | `--port <PORT>`, `-p` | — | `[server] port` | `3000` |
-| Public origin | — | `SVERUST_PUBLIC_URL` | — | `http://<addr>` (or loopback for `0.0.0.0`/`[::]`) |
+| Listen port | `--port <PORT>`, `-p` | `SVERUST_PORT` | `[server] port` | `3000` |
+| Public origin | `--public-url <URL>` | `SVERUST_PUBLIC_URL` | `[server] public_url` | `http://<addr>` (or loopback for `0.0.0.0`/`[::]`) |
 | Boa SSR workers | `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` |
-| Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | — | `60` (`0` disables) |
-| Tokio threads | — | `SVERUST_RUNTIME_THREADS` | — | `1..=4` |
+| Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` (`0` disables) |
+| Tokio threads | `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` |
 
 ## Optional Desktop Mode (Zero Open Network Ports)
 
