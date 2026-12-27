@@ -1019,48 +1019,253 @@ fn main() -> ExitCode {
         }
     };
 
+    fn wants_help(args: &[String]) -> bool {
+        args.iter()
+            .take_while(|a| a.as_str() != "--")
+            .any(|a| a == "--help" || a == "-h")
+    }
+
+    fn print_top_help() {
+        println!(
+            "cargo sverust v{} — build single-binary Rust + Axum + Svelte 5 SSR apps",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!();
+        println!("Usage:");
+        println!("  cargo sverust <command> [options]");
+        println!("  cargo sverust <command> --help");
+        println!("  cargo sverust help <command>");
+        println!();
+        println!("Commands:");
+        println!("  new [name] [opts]        Scaffold a new Sverust app (full, --minimal, or --desktop)");
+        println!("  dev [options]            Bundle, run debug server, and auto-restart on edits");
+        println!("  build [--target TRIPLE]  Bundle, generate static HTML, and compile release binary");
+        println!("  pack [src] [opts]        Pack a static folder, single .html file, or http(s) URL");
+        println!("                           into an HTTP binary, --desktop window, or --android APK");
+        println!("  check                    Validate config/routes and run local svelte-check / tsc");
+        println!("  bundle [--release]       Generate dist/ bundles and Rust modules without cargo build");
+        println!("  doctor [--check-updates] Inspect toolchain, runtimes, PMs, Android SDK, routes");
+        println!("  version (-V, --version)  Print cargo-sverust version");
+        println!("  help [command]           Show top-level or per-command help");
+        println!();
+        println!("Quick tip:");
+        println!("  Run `cargo sverust pack --help` to see every HTTP, desktop, and Android flag.");
+    }
+
+    fn help_for_subcommand(cmd: &str) -> Option<&'static str> {
+        match cmd {
+            "new" => Some(
+r#"cargo sverust new [name] [options]
+
+Scaffold a new Sverust project (defaults to `my-app` when [name] is omitted).
+
+Options:
+  --desktop              Offline zero-port Rust + Svelte 5 desktop window app
+  --minimal              Bare-bones single-page starter with minimal README
+  --pm <TOOL>            Package manager: npm, bun, pnpm, yarn, or none
+  --no-install           Skip installing svelte & esbuild dependencies
+  -y, --yes              Non-interactive; accept default package manager (npm)
+  -h, --help             Show this help
+
+Examples:
+  cargo sverust new my-app
+  cargo sverust new my-tool --desktop --pm bun
+  cargo sverust new bare --minimal --no-install"#,
+            ),
+            "dev" => Some(
+r#"cargo sverust dev [options] [-- <server-args>]
+
+Install missing deps (with prompt), bundle, build debug binary, run, and
+auto-restart when app/, src/, public/, Cargo.toml, .sverust.config, or
+package.json changes.
+
+Dev Options:
+  --no-watch             Run once without file watcher
+  --pm <TOOL>            Package manager if deps missing (npm|bun|pnpm|yarn|none)
+  --no-install           Do not prompt to install missing node_modules
+  -y, --yes              Non-interactive; accept default package manager
+
+Server Options (forwarded to the app binary):
+  -p, --port <PORT>      Listen port 0..=65535 (default: config or 3000)
+  --host <HOST>          Bind host (default: config or 127.0.0.1)
+  --addr <HOST:PORT>     Full bind address (overrides host + port)
+  --public-url <URL>     Canonical origin URL
+  --workers <N>          Persistent Boa SSR worker count (default: 1)
+  --idle-timeout <SECS>  Boa idle retirement seconds; 0 disables (default: 60)
+  --runtime-threads <N>  Tokio worker thread count (default: 1..=4)
+  -h, --help             Show this help
+
+Examples:
+  cargo sverust dev
+  cargo sverust dev --port 8080 --no-watch"#,
+            ),
+            "build" => Some(
+r#"cargo sverust build [--target <TRIPLE>]
+
+Bundle frontend/SSR code, run host static HTML generation (when enabled),
+and compile a stripped release binary. Prints the exact final binary path.
+
+Cross-compilation:
+  Auto-uses `cargo zigbuild` for Linux targets when `zig` + `cargo-zigbuild`
+  are installed (handles C crates like `ring`/SQLite), or falls back to
+  bundled `rust-lld` for pure-Rust `*-musl` targets.
+
+Options:
+  --target <TRIPLE>      Rust target triple (e.g. aarch64-unknown-linux-musl)
+  -h, --help             Show this help
+
+Examples:
+  cargo sverust build
+  cargo sverust build --target x86_64-unknown-linux-musl
+  cargo sverust build --target aarch64-unknown-linux-musl"#,
+            ),
+            "pack" => Some(
+r#"cargo sverust pack [src] [options]
+
+Pack a static Svelte/Vite/SvelteKit folder, a single self-contained .html
+file (mapped to /), or an http(s):// URL (--desktop or --android only)
+without modifying source files. Uses zero Boa JS engine overhead.
+
+General Options:
+  [src]                  Project folder, static dir, single .html, or URL (default: .)
+  --dir <DIR>            Override detected static output subfolder (e.g. build, dist)
+  --name <NAME>          Output app / crate / binary base name
+  --out <DIR>            Copy final binary or APK into <DIR>
+  --no-build             Skip running npm/bun/pnpm/yarn build script
+  --spa                  Force SPA fallback to /index.html
+  --no-spa               Disable SPA fallback (serve 404.html or 404)
+  --icon <IMG>           Custom icon (png/jpg/ico/webp/bmp/gif); built-in default otherwise
+  --title <TEXT>         Window title (desktop) or launcher app name (Android)
+  --keep-external-links  Open off-origin / target="_blank" links INSIDE the app
+                         instead of the OS browser (works for --desktop & --android)
+  -h, --help             Show this help
+
+HTTP Server Mode (default when neither --desktop nor --android is set):
+  --host <HOST>          Default bind host baked into binary (default: 127.0.0.1)
+  -p, --port <PORT>      Default bind port baked into binary (default: 3100)
+  --target <TRIPLE>      Cross-compile target (e.g. aarch64-unknown-linux-musl)
+
+Desktop Mode (--desktop; zero open network ports, build natively per OS):
+  --desktop              Build standalone native OS WebView window (tao + wry)
+  --width <PX>           Initial window width in logical pixels (default: 1024)
+  --height <PX>          Initial window height in logical pixels (default: 720)
+  --no-tray              Disable system tray icon & minimize-to-tray
+  --disable-gpu          Launch WebView2 with GPU acceleration disabled by default
+  --keep-external-links  Keep external / target="_blank" links inside the window
+
+Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner):
+  --android              Build signed Android APK (API 24+ / Android 7.0+)
+  --package <ID>         Android application ID (default: com.sverust.<name>)
+  --version-name <VER>   Manifest versionName (default: 1.0.0)
+  --version-code <N>     Manifest versionCode integer >= 1 (default: 1)
+  --fullscreen           Immersive fullscreen mode (DEFAULT: enabled)
+  --no-fullscreen        Keep Android status & navigation bars visible
+  --cleartext            Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
+  --keep-external-links  Keep off-origin links inside the app WebView
+  --keystore <PATH>      Custom signing keystore (default: persistent debug keystore)
+  --ks-pass <PASS>       Keystore password (required with --keystore)
+  --ks-alias <ALIAS>     Key alias in keystore (default: key0)
+
+Examples:
+  cargo sverust pack ../my-site --out ./out
+  cargo sverust pack ./AriaNg.html --desktop --icon ./logo.png --out ./out
+  cargo sverust pack https://example.com --android --keep-external-links --out ./out
+  cargo sverust pack ./AriaNg.html --android --cleartext --no-fullscreen --out ./out"#,
+            ),
+            "check" => Some(
+r#"cargo sverust check
+
+Validate .sverust.config and route discovery, then run local
+node_modules/.bin/svelte-check and tsc when installed.
+
+Options:
+  -h, --help             Show this help"#,
+            ),
+            "bundle" => Some(
+r#"cargo sverust bundle [--release]
+
+Generate dist/ JS/CSS bundles and Rust route/asset modules without running
+`cargo build`.
+
+Options:
+  --release              Build minified release bundles instead of debug
+  -h, --help             Show this help"#,
+            ),
+            "doctor" => Some(
+r#"cargo sverust doctor [--check-updates]
+
+Inspect rustc, cargo, JS build runtimes (node/bun), package managers,
+Cargo.lock sverust version match, optional cargo-zigbuild/zig, Android
+SDK/JDK readiness, .sverust.config, dependencies, type checkers, and routes.
+
+Options:
+  --check-updates        Query crates.io (5s timeout) for newer cargo-sverust
+  -h, --help             Show this help"#,
+            ),
+            "version" | "-V" | "--version" => Some(
+r#"cargo sverust version (-V, --version)
+
+Print the installed cargo-sverust CLI version."#,
+            ),
+            _ => None,
+        }
+    }
+
     let res = match args.first().map(String::as_str) {
+        Some("new") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("new").unwrap());
+            Ok(())
+        }
         Some("new") => parse_new_args(&args[1..]).and_then(|opts| cmd_new(&opts)),
+        Some("dev") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("dev").unwrap());
+            Ok(())
+        }
         Some("dev") => parse_dev_args(&args[1..]).and_then(|opts| cmd_dev(&root, &opts)),
+        Some("build") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("build").unwrap());
+            Ok(())
+        }
         Some("build") => parse_build_target(&args[1..]).and_then(|t| cmd_build(&root, t.as_deref())),
+        Some("pack") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("pack").unwrap());
+            Ok(())
+        }
         Some("pack") => pack::parse_pack_args(&args[1..]).and_then(|opts| pack::cmd_pack(&root, &opts)),
+        Some("check") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("check").unwrap());
+            Ok(())
+        }
         Some("check") => cmd_check(&root),
+        Some("doctor") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("doctor").unwrap());
+            Ok(())
+        }
         Some("doctor") => cmd_doctor(&root, args[1..].iter().any(|a| a == "--check-updates")),
+        Some("bundle") if wants_help(&args[1..]) => {
+            println!("{}", help_for_subcommand("bundle").unwrap());
+            Ok(())
+        }
         Some("bundle") => cmd_bundle_only(&root, args.iter().any(|a| a == "--release")),
         Some("version") | Some("-V") | Some("--version") => {
             println!("cargo-sverust {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Some("help") | Some("-h") | Some("--help") | None => {
-            println!(
-                "cargo sverust v{} — build single-binary Rust + Axum + Svelte 5 SSR apps",
-                env!("CARGO_PKG_VERSION")
-            );
-            println!();
-            println!("Commands:");
-            println!("  new [name] [opts]  Scaffold a new Sverust app (full welcome + offline /docs)");
-            println!("                     Options: --desktop, --minimal, --pm <npm|bun|pnpm|yarn|none>, --no-install, -y/--yes");
-            println!("  dev [options]      Bundle, run debug server, and auto-restart on edits");
-            println!("                     Options: --no-watch, --no-install, --pm <tool>, -y/--yes");
-            println!("                              --port/-p <PORT>, --host <HOST>, --addr <HOST:PORT>, --public-url <URL>");
-            println!("                              --workers <N>, --idle-timeout <SECS>, --runtime-threads <N>");
-            println!("  build [--target T] Bundle, generate static HTML, and compile release binary");
-            println!("                     Auto-uses bundled rust-lld for *-musl cross-compiles");
-            println!("  pack [src] [opts]  Pack a static folder, single self-contained .html file, or");
-            println!("                     http(s) URL (--desktop or --android) into one artifact");
-            println!("                     Options: --dir <DIR>, --name <NAME>, --out <DIR>, --target <T>");
-            println!("                              --no-build, --spa/--no-spa, --host <H>, --port/-p <P>");
-            println!("                              --desktop [--title <T>] [--width <PX>] [--height <PX>]");
-            println!("                                        [--icon <IMG>] [--no-tray] [--disable-gpu]");
-            println!("                                        [--keep-external-links]");
-            println!("                              --android [--package <ID>] [--title <T>] [--icon <IMG>]");
-            println!("                                        [--version-name <V>] [--version-code <N>]");
-            println!("                                        [--no-fullscreen] [--cleartext]");
-            println!("                                        [--keystore <P> --ks-pass <PW> --ks-alias <A>]");
-            println!("  check              Validate config/routes and run local svelte-check / tsc");
-            println!("  bundle [--release] Generate dist/ bundles and Rust modules without cargo build");
-            println!("  doctor [--check-updates] Validate toolchain, runtimes, PMs, Android SDK, routes");
-            println!("  version (-V)       Print cargo-sverust version");
+        Some("help") => match args.get(1).map(String::as_str) {
+            Some(sub) => match help_for_subcommand(sub) {
+                Some(text) => {
+                    println!("{text}");
+                    Ok(())
+                }
+                None => Err(format!("unknown subcommand `{sub}` (try `cargo sverust help`)")),
+            },
+            None => {
+                print_top_help();
+                Ok(())
+            }
+        },
+        Some("-h") | Some("--help") | None => {
+            print_top_help();
             Ok(())
         }
         Some(other) => Err(format!("unknown subcommand `{other}` (try `cargo sverust help`)")),

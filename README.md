@@ -134,6 +134,7 @@ app.serve_desktop_with(sverust::DesktopOptions::new("My App").size(1200.0, 800.0
 - [Rendering, Memory & Caching](docs/rendering-and-caching.md) — Boa worker pool, GC, idle retirement, `boa-intl`, `server_only()`, `client_cache()`, SSE `Revalidator`
 - [Static HTML & Configuration](docs/static-html-and-config.md) — `.sverust.config`, `static_paths`, `prerender()`, `with_static_dir()`, `schema_version()`, `retain_assets()`
 - [Deployment & Cross-Compilation](docs/deployment.md) — single-binary release, `cargo sverust pack`, `x86_64`/`aarch64` `musl`, `zig`, `[profile.release]` tuning, `systemd`
+- [CLI Flags Reference](docs/cli-reference.md) — every `cargo sverust` subcommand, flag, default, runtime flag, and `<command> --help`
 - [API Reference](docs/api-reference.md) — `App`, `Page`, `Metadata`, `Revalidator`, `DesktopOptions`, `Site`, `render()`, macros
 
 ## Workspace Layout

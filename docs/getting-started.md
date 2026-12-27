@@ -72,4 +72,5 @@ cargo sverust doctor             # Inspect rustc, cargo, JS runtimes, PMs, confi
 - [Rendering, Memory & Caching](rendering-and-caching.md)
 - [Static HTML & Configuration](static-html-and-config.md)
 - [Deployment & Cross-Compilation](deployment.md)
+- [CLI Flags Reference](cli-reference.md)
 - [API Reference](api-reference.md)
