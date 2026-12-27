@@ -32,10 +32,17 @@ cargo sverust dev
 | `cargo sverust bundle [--release]` | Generate `dist/` bundles and Rust modules without `cargo build` |
 | `cargo sverust doctor [--check-updates]` | Validate toolchain, JS runtimes (`node`/`bun`), package managers, Android SDK, `.sverust.config`, deps, routes, and optionally check crates.io for CLI updates |
 
-## Requirements
+## Prerequisites
 
-- Rust toolchain (edition 2024)
-- Node.js **or** Bun (used only at build time for `svelte/compiler` and `esbuild`; production runs as a single native executable)
+| Target / Mode | Required Tools |
+| --- | --- |
+| **Core CLI & Server** | Rust toolchain (edition 2024) + Node.js **or** Bun (build-time only; production runs as a single native executable) |
+| **Pack static site / `.html` / URL** | Rust only for `--no-build`, single `.html`, and `http(s)://` URLs (Node.js/Bun only when running a site's build script) |
+| **Windows desktop** (`new --desktop`, `pack --desktop`) | MSVC Build Tools (*Desktop development with C++* / Windows SDK) + Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 & most Windows 10). Optional `signtool` + cert to sign distributed `.exe` files |
+| **Linux desktop** | `libgtk-3-dev` `libwebkit2gtk-4.1-dev` (+ `libayatana-appindicator3-dev` or `libappindicator3-dev` for `pack --desktop` tray); Arch: `gtk3 webkit2gtk-4.1 libayatana-appindicator` |
+| **macOS desktop** | Xcode Command Line Tools (`xcode-select --install`); uses built-in WKWebView |
+| **Static Linux cross-compile** (`--target *-musl`) | `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` (bundled `rust-lld` for pure Rust; add `zig` + `cargo-zigbuild` for C crates like `ring`/SQLite — no Docker/WSL) |
+| **Android APK** (`pack --android`) | JDK 17+ (`javac`, `jar`, `keytool`, `JAVA_HOME`) + Android SDK (`build-tools` w/ `aapt2`, `d8`, `zipalign`, `apksigner` + `platforms/android-*/android.jar`, `ANDROID_HOME`) — no Gradle/NDK/Android Studio needed. Auto-signed with a persistent debug keystore unless `--keystore` is passed |
 
 ## Documentation
 

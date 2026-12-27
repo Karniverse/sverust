@@ -2,6 +2,19 @@
 
 Sverust compiles **Svelte 5** pages and a native **Rust + Axum 0.8 + pure-Rust Boa** server into a single standalone executable. Node.js or Bun is only used at build time to compile `.svelte` files — **production deploys need zero JS runtime**.
 
+## Prerequisites
+
+| Target / Mode | Build-time Requirements | Runtime Requirements |
+| --- | --- | --- |
+| **CLI & Web server** | Rust (edition 2024) + Node.js **or** Bun | None (single native binary) |
+| **Windows desktop** (`new --desktop`, `pack --desktop`) | Rust + MSVC Build Tools (*Desktop development with C++* / Windows SDK) | Microsoft Edge WebView2 Runtime (preinstalled on Win 11 & most Win 10) |
+| **Linux desktop** | Rust + `libgtk-3-dev` `libwebkit2gtk-4.1-dev` (+ `libayatana-appindicator3-dev` / `libappindicator3-dev` for `pack --desktop` tray) | Same GTK3 / WebKitGTK 4.1 (+ AppIndicator) libs |
+| **macOS desktop** | Rust + Xcode Command Line Tools (`xcode-select --install`) | Built-in WKWebView |
+| **Static Linux `musl`** (`--target *-musl`) | `rustup target add ...` (+ `zig` & `cargo-zigbuild` if using C crates like `ring`/SQLite) | None (static binary) |
+| **Android APK** (`pack --android`) | JDK 17+ (`javac`, `jar`, `keytool`, `JAVA_HOME`) + Android SDK (`build-tools` + `platforms/android-*`, `ANDROID_HOME`) — no Gradle/NDK | Android System WebView (API 24+) |
+
+For `pack` with `--no-build`, a single self-contained `.html` file, or an `http(s)://` URL, **no Node.js or Bun is required**. See [Deployment & Cross-Compilation](deployment.md) for OS-specific install commands and signing details.
+
 ## Install the CLI
 
 Global install (puts `cargo-sverust` in `~/.cargo/bin`):

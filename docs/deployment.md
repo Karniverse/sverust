@@ -1,5 +1,20 @@
 # Deployment & Cross-Compilation
 
+## Prerequisites by Target / OS
+
+| Target / Mode | Build-time Requirements | Runtime / Device Requirements | Code Signing |
+| --- | --- | --- | --- |
+| **Server binary** (host OS) | Rust (edition 2024) + Node.js or Bun (build-time only) | None — single standalone executable | Optional |
+| **Static Linux `musl`** (`x86_64` / `aarch64`) | `rustup target add <triple>`; bundled `rust-lld` for pure Rust, or `zig` + `cargo-zigbuild` for C crates (`ring`, SQLite) — no Docker/WSL | None — static binary | Not required |
+| **Windows desktop** (`new --desktop`, `pack --desktop`) | Rust + MSVC Build Tools (*Desktop development with C++* / Windows SDK) | **Microsoft Edge WebView2 Runtime** (built into Windows 11 & most Windows 10; install Evergreen Runtime if missing) | Runs unsigned locally; optional `signtool` + trusted cert to suppress SmartScreen |
+| **Linux desktop** (`new --desktop`, `pack --desktop`) | Rust + Debian/Ubuntu: `sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev` *(or `libappindicator3-dev`)*; Arch: `sudo pacman -S gtk3 webkit2gtk-4.1 libayatana-appindicator` *(AppIndicator only needed for `pack --desktop` tray)* | Same GTK3 / WebKitGTK 4.1 (+ AppIndicator) runtime libraries | Not required |
+| **macOS desktop** (`new --desktop`, `pack --desktop`) | Rust + Xcode Command Line Tools (`xcode-select --install`) | Built-in **WKWebView** | Optional Apple Developer ID signing/notarization for public distribution |
+| **Android APK** (`pack --android`) | **JDK 17+** (`javac`, `jar`, `keytool`, `JAVA_HOME` or `PATH`) + **Android SDK** (`build-tools` w/ `aapt2`, `d8`, `zipalign`, `apksigner` and `platforms/android-*/android.jar`, `ANDROID_HOME` or `ANDROID_SDK_ROOT`) — **no Gradle, NDK, or Android Studio needed** | Built-in Android System WebView (API 24+ / Android 7.0+) | **Auto-signed** (v2+v3) via persistent `%LOCALAPPDATA%\sverust-android\debug.keystore`; override with `--keystore`, `--ks-pass`, `--ks-alias` |
+
+> **Pack JS-runtime note:** `cargo sverust pack` only needs Node.js or Bun when it runs a source project's build script. Using `--no-build`, a single self-contained `.html` file, or an `http(s)://` URL needs **no** Node.js or Bun.
+>
+> **Desktop cross-compile note:** Build desktop binaries **natively per OS** (`--target *-musl` is rejected for `--desktop`).
+
 ## Single-Binary Release Build
 
 ```sh
@@ -62,7 +77,7 @@ cargo sverust pack https://example.com --android --package com.example.app --no-
 cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
 ```
 
-> **Note on `--android` mode:** Calls Android SDK build tools (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK `javac`/`jar`/`keytool` directly — **zero Gradle, zero Kotlin/AndroidX, zero NDK**. Static files live in `assets/www/` and load offline over `http://sverust.localhost/` via `shouldInterceptRequest`. Default package ID is `com.sverust.<name>` (override via `--package`). Fullscreen is enabled by default (opt out with `--no-fullscreen`). Pass `--cleartext` to allow plain `http://`/`ws://` LAN connections (auto-enabled for `http://` URLs). Uses a persistent dev keystore in `%LOCALAPPDATA%\sverust-android\debug.keystore` unless `--keystore <path> --ks-pass <pass> [--ks-alias <alias>]` is supplied.
+> **Note on `--android` mode:** Calls Android SDK build tools (`aapt2`, `d8`, `zipalign`, `apksigner`) and JDK `javac`/`jar`/`keytool` directly — **zero Gradle, zero Kotlin/AndroidX, zero NDK**. Set `JAVA_HOME` (or put JDK `bin/` on `PATH`) and `ANDROID_HOME` / `ANDROID_SDK_ROOT` (Windows also checks `%LOCALAPPDATA%\Android\Sdk`; Linux/macOS also check `~/Android/Sdk` and `~/Library/Android/sdk`). Static files live in `assets/www/` and load offline over `http://sverust.localhost/` via `shouldInterceptRequest`. Default package ID is `com.sverust.<name>` (override via `--package`). Fullscreen is enabled by default (opt out with `--no-fullscreen`). Pass `--cleartext` to allow plain `http://`/`ws://` LAN connections (auto-enabled for `http://` URLs). APKs are automatically signed (v2 + v3) using a persistent debug keystore in `%LOCALAPPDATA%\sverust-android\debug.keystore` (Linux/macOS: `~/.local/share/sverust-android/debug.keystore`) — pass `--keystore <path> --ks-pass <pass> [--ks-alias <alias>]` for your own release keystore (create one once with `keytool -genkeypair -v -keystore my-release.jks -alias mykey -keyalg RSA -keysize 2048 -validity 10000`). Sideloaded APKs still trigger Android's "Install unknown apps" / Play Protect prompt outside Google Play.
 
 > **Note on desktop UX:** Both `pack --desktop` and `features = ["desktop"]` remember window size/position (`%LOCALAPPDATA%\sverust-desktop\<app>\window-state.json`) and open `target="_blank"` / off-origin `http(s)`/`mailto:` links in the default browser (disable with `--keep-external-links` / `.open_external_links(false)`).
 
@@ -122,7 +137,6 @@ Precedence: **CLI flags > env vars > `.sverust.config` / defaults**
 | `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` | Built-in Tokio worker thread count |
 | — | `SVERUST_STATIC_HTML` | `static_html` | enabled | Set `0` to bypass embedded/external static HTML |
 | — | `SVERUST_STATIC_DIR` | — | none | External prerender manifest directory |
-| — | `SVERUST_RUNTIME_THREADS` | `1..=4` | Built-in Tokio worker thread count |
 
 ## `systemd` Service Example (Linux / ARM64)
 

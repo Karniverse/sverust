@@ -20,6 +20,23 @@ Sverust follows the [RustJX](https://github.com/RustJX/rustjx) architecture — 
 - **Fast pure-Rust SSR:** Reusing one `Context` per worker thread delivered **1.49 ms p50 (~598 req/s single-thread)** in the Day-1 spike ([spikes/boa-svelte5](https://github.com/Karniverse/sverust/tree/main/spikes/boa-svelte5)), **25× faster** than re-parsing per request.
 - **Native layout wrapping:** `cargo-sverust` generates real Svelte 5 wrapper components nesting `layout.svelte` → `page.svelte` for single-pass SSR and clean hydration.
 
+## Prerequisites
+
+Only install what you need for the target you are building:
+
+| Target / Mode | Build-time Prerequisites | Runtime Prerequisites |
+| --- | --- | --- |
+| **CLI & Server app** (`new`, `dev`, `build`) | **Rust** (edition 2024) + **Node.js** or **Bun** (`svelte/compiler` + `esbuild`) | **None** — single native binary |
+| **Pack static site** (`pack <folder>`) | **Rust** (+ Node.js/Bun only if `pack` runs the project's build script; not needed with `--no-build`) | **None** |
+| **Pack single `.html` or URL** (`pack <file.html\|url>`) | **Rust** only (**no** Node.js or Bun required) | **None** (HTTP mode) / system WebView (desktop/Android) |
+| **Windows desktop** (`new --desktop`, `pack --desktop`) | **Rust** + MSVC Build Tools (*Desktop development with C++* / Windows SDK) | **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 & most Windows 10) |
+| **Linux desktop** (`new --desktop`, `pack --desktop`) | **Rust** + `libgtk-3-dev` `libwebkit2gtk-4.1-dev` (+ `libayatana-appindicator3-dev` or `libappindicator3-dev` for `pack --desktop` tray) — Arch: `gtk3 webkit2gtk-4.1 libayatana-appindicator` | Same GTK3 / WebKitGTK 4.1 (+ AppIndicator) shared libs |
+| **macOS desktop** (`new --desktop`, `pack --desktop`) | **Rust** + Xcode Command Line Tools (`xcode-select --install`) | Built-in system **WKWebView** |
+| **Static Linux cross-compile** (`--target *-musl`) | `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` (bundled `rust-lld` works for pure Rust; add **`zig`** + **`cargo-zigbuild`** for C crates like `ring`/SQLite — no Docker/WSL) | **None** — static binary |
+| **Android APK** (`pack --android`) | **JDK 17+** (`javac`, `jar`, `keytool`, `JAVA_HOME`) + **Android SDK** (`build-tools` w/ `aapt2`/`d8`/`zipalign`/`apksigner`, `platforms/android-*`, `ANDROID_HOME`) — **no Gradle, NDK, or Android Studio required** | Built-in Android System WebView (API 24+ / Android 7.0+) |
+
+> **Signing note:** Android APKs are signed automatically (`apksigner` v2+v3) using a persistent debug keystore at `%LOCALAPPDATA%\sverust-android\debug.keystore` (override with `--keystore`, `--ks-pass`, `--ks-alias`). Windows `.exe` files run unsigned locally; removing SmartScreen warnings requires your own code-signing cert with `signtool`. Run `cargo sverust doctor` to verify detected tools.
+
 ## Quick Start (via crates.io)
 
 ```sh
