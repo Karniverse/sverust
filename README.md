@@ -1,4 +1,12 @@
-# Sverust
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Karniverse/sverust/main/assets/brand/sverust-lockup-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Karniverse/sverust/main/assets/brand/sverust-lockup-light.svg" />
+    <img alt="Sverust" src="https://raw.githubusercontent.com/Karniverse/sverust/main/assets/brand/sverust-lockup-light.svg" width="420" />
+  </picture>
+</p>
+
+<p align="center">
 
 [![sverust on crates.io](https://img.shields.io/crates/v/sverust?label=sverust&style=flat&logo=rust)](https://crates.io/crates/sverust)
 [![cargo-sverust on crates.io](https://img.shields.io/crates/v/cargo-sverust?label=cargo-sverust&style=flat&logo=rust)](https://crates.io/crates/cargo-sverust)
@@ -8,6 +16,8 @@
 [![Rust edition 2024](https://img.shields.io/badge/Rust-edition%202024-DEA584?style=flat&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![MIT license](https://img.shields.io/github/license/Karniverse/sverust?style=flat)](https://github.com/Karniverse/sverust/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/Karniverse/sverust?style=flat&logo=github)](https://github.com/Karniverse/sverust/commits/main)
+
+</p>
 
 **Single-binary server-rendered Svelte 5 applications on Rust + Axum 0.8 + a pure-Rust Boa worker pool.**
 

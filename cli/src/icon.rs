@@ -34,21 +34,81 @@ fn fit_square(src: &RgbaImage, target: u32) -> RgbaImage {
     canvas
 }
 
-/// Crisp built-in geometric Sverust mark (rounded dark badge + ember-orange stacked diamond)
-/// used when no `--icon` file is supplied.
+fn point_in_poly(px: f32, py: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        let crosses = (yi > py) != (yj > py)
+            && px < (xj - xi) * (py - yi) / (yj - yi) + xi;
+        if crosses {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Official Sverust `D1` ("Crate S-Core") mark rendered at `256x256` RGBA on a
+/// `#181A20` rounded-square tile with `#F4F5F7` hex brackets and `#E84D1C` ember `S` core.
+/// Used as the default fallback icon when no `--icon` file is supplied.
 pub fn default_icon_256() -> RgbaImage {
+    const TOP_BRACKET: &[(f32, f32)] = &[
+        (32.74, 73.0),
+        (128.0, 18.0),
+        (223.26, 73.0),
+        (223.26, 102.33),
+        (128.0, 47.33),
+        (58.14, 87.67),
+        (58.14, 121.12),
+        (32.74, 106.46),
+    ];
+    const S_CORE: &[(f32, f32)] = &[
+        (75.61, 97.75),
+        (128.0, 67.5),
+        (180.39, 97.75),
+        (180.39, 124.79),
+        (128.0, 94.54),
+        (110.54, 104.62),
+        (180.39, 144.96),
+        (180.39, 158.25),
+        (128.0, 188.5),
+        (75.61, 158.25),
+        (75.61, 131.21),
+        (128.0, 161.46),
+        (145.46, 151.38),
+        (75.61, 111.04),
+    ];
+    const BOT_BRACKET: &[(f32, f32)] = &[
+        (223.26, 183.0),
+        (128.0, 238.0),
+        (32.74, 183.0),
+        (32.74, 153.67),
+        (128.0, 208.67),
+        (197.86, 168.33),
+        (197.86, 134.88),
+        (223.26, 149.54),
+    ];
+
     let size = 256u32;
     let mut img = RgbaImage::new(size, size);
     let center = (size as f32 - 1.0) / 2.0;
-    let half_box = 112.0f32;
+    let half_box = 120.0f32;
     let corner = 46.0f32;
+    let mark_scale = 0.72f32;
+    let samples = 4u32;
+    let inv_total = 1.0 / ((samples * samples) as f32);
+
+    // Brand palette tokens matching assets/brand/sverust-symbol-app-icon.svg.
+    let bg = [24.0f32, 26.0, 32.0]; // #181A20
+    let chalk = [244.0f32, 245.0, 247.0]; // #F4F5F7
+    let ember = [232.0f32, 77.0, 28.0]; // #E84D1C
 
     for y in 0..size {
         for x in 0..size {
             let fx = x as f32 - center;
             let fy = y as f32 - center;
-
-            // Signed distance to rounded square background.
             let dx = fx.abs() - (half_box - corner);
             let dy = fy.abs() - (half_box - corner);
             let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
@@ -61,54 +121,35 @@ pub fn default_icon_256() -> RgbaImage {
                 continue;
             }
 
-            // Subtle dark slate vertical gradient.
-            let t = (y as f32) / (size as f32);
-            let mut r = 20.0 + t * 14.0;
-            let mut g = 23.0 + t * 12.0;
-            let mut b = 32.0 + t * 14.0;
-
-            // Soft ember border highlight.
-            let border = (1.0 - (sd_bg + 5.0).abs() / 3.5).clamp(0.0, 1.0);
-            r += border * 45.0;
-            g += border * 18.0;
-            b += border * 8.0;
-
-            // Upper-right & lower-left offset ember diamonds (stylized "S" / layered binary mark).
-            let d1 = (fx - 10.0).abs() * 0.85 + (fy + 22.0).abs();
-            let d2 = (fx + 10.0).abs() * 0.85 + (fy - 22.0).abs();
-            let ring1 = ((54.0 - d1).clamp(0.0, 2.0) / 2.0) * ((d1 - 24.0).clamp(0.0, 2.0) / 2.0);
-            let core1 = (38.0 - d1).clamp(0.0, 2.0) / 2.0;
-            let m1 = (ring1 + core1).clamp(0.0, 1.0);
-            let m2 = (44.0 - d2).clamp(0.0, 2.0) / 2.0;
-            let mark = m1.max(m2);
-
-            if mark > 0.0 {
-                // Warm orange-to-coral gradient across the mark.
-                let mt = ((fx + fy + 100.0) / 200.0).clamp(0.0, 1.0);
-                let mr = 255.0;
-                let mg = 122.0 - mt * 52.0;
-                let mb = 52.0 - mt * 32.0;
-                r = r * (1.0 - mark) + mr * mark;
-                g = g * (1.0 - mark) + mg * mark;
-                b = b * (1.0 - mark) + mb * mark;
-            }
-
-            // Crisp white inner accent diamond.
-            let d_center = fx.abs() * 0.9 + fy.abs();
-            let accent = (16.0 - d_center).clamp(0.0, 2.0) / 2.0;
-            if accent > 0.0 {
-                r = r * (1.0 - accent) + 255.0 * accent;
-                g = g * (1.0 - accent) + 247.0 * accent;
-                b = b * (1.0 - accent) + 240.0 * accent;
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+            for sy in 0..samples {
+                let py = (y as f32) + (sy as f32 + 0.5) / (samples as f32);
+                let uy = (py - center - 0.5) / mark_scale + 128.0;
+                for sx in 0..samples {
+                    let px = (x as f32) + (sx as f32 + 0.5) / (samples as f32);
+                    let ux = (px - center - 0.5) / mark_scale + 128.0;
+                    let c = if point_in_poly(ux, uy, S_CORE) {
+                        ember
+                    } else if point_in_poly(ux, uy, TOP_BRACKET) || point_in_poly(ux, uy, BOT_BRACKET) {
+                        chalk
+                    } else {
+                        bg
+                    };
+                    acc_r += c[0];
+                    acc_g += c[1];
+                    acc_b += c[2];
+                }
             }
 
             img.put_pixel(
                 x,
                 y,
                 Rgba([
-                    r.clamp(0.0, 255.0) as u8,
-                    g.clamp(0.0, 255.0) as u8,
-                    b.clamp(0.0, 255.0) as u8,
+                    (acc_r * inv_total).round().clamp(0.0, 255.0) as u8,
+                    (acc_g * inv_total).round().clamp(0.0, 255.0) as u8,
+                    (acc_b * inv_total).round().clamp(0.0, 255.0) as u8,
                     (bg_alpha * 255.0).round() as u8,
                 ]),
             );
