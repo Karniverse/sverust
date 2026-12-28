@@ -495,29 +495,44 @@ fn render_main_activity_java(cfg: &AndroidPackConfig<'_>) -> String {
     } else {
         ""
     };
+    let sys_bottom_expr = if cfg.fullscreen {
+        "0"
+    } else {
+        "rootInsets.getInsets(WindowInsets.Type.systemBars()).bottom"
+    };
     let insets_body = if cfg.fullscreen {
         r#"            int bottom = 0;
             if (Build.VERSION.SDK_INT >= 30) {
                 bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
             } else {
-                bottom = insets.getSystemWindowInsetBottom();
+                android.graphics.Rect r = new android.graphics.Rect();
+                v.getWindowVisibleDisplayFrame(r);
+                int keypad = v.getRootView().getHeight() - r.bottom;
+                bottom = keypad > v.getRootView().getHeight() * 0.15 ? keypad : 0;
             }
-            v.setPadding(0, 0, 0, bottom);
-            return insets;"#
+            applyWebViewMargins(0, 0, 0, bottom);
+            return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : insets.consumeSystemWindowInsets();"#
     } else {
         r#"            if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
                 int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
-                v.setPadding(sys.left, sys.top, sys.right, Math.max(sys.bottom, imeBottom));
+                applyWebViewMargins(sys.left, sys.top, sys.right, Math.max(sys.bottom, imeBottom));
+                return WindowInsets.CONSUMED;
             } else {
-                v.setPadding(
+                android.graphics.Rect r = new android.graphics.Rect();
+                v.getWindowVisibleDisplayFrame(r);
+                int keypad = v.getRootView().getHeight() - r.bottom;
+                int bottom = keypad > v.getRootView().getHeight() * 0.15
+                    ? keypad
+                    : insets.getSystemWindowInsetBottom();
+                applyWebViewMargins(
                     insets.getSystemWindowInsetLeft(),
                     insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(),
-                    insets.getSystemWindowInsetBottom()
+                    bottom
                 );
-            }
-            return insets;"#
+                return insets.consumeSystemWindowInsets();
+            }"#
     };
 
     format!(
@@ -597,17 +612,56 @@ public class MainActivity extends Activity {{
             }}
         }});
 
-        webView.setOnApplyWindowInsetsListener((v, insets) -> {{
+        setContentView(webView);
+        if (Build.VERSION.SDK_INT >= 30) {{
+            getWindow().setDecorFitsSystemWindows(false);
+        }}
+        View contentParent = (View) webView.getParent();
+        contentParent.setOnApplyWindowInsetsListener((v, insets) -> {{
 {insets_body}
         }});
-
-        setContentView(webView);
-        webView.requestApplyInsets();
+        // Fallback for OEM skins where fullscreen suppresses OnApplyWindowInsetsListener on keyboard open.
+        final View decorRoot = getWindow().getDecorView();
+        decorRoot.getViewTreeObserver().addOnGlobalLayoutListener(() -> {{
+            if (webView == null) return;
+            android.graphics.Rect r = new android.graphics.Rect();
+            decorRoot.getWindowVisibleDisplayFrame(r);
+            int totalH = decorRoot.getHeight();
+            int keypad = totalH - r.bottom;
+            boolean imeOpen = keypad > totalH * 0.15;
+            int targetBottom = imeOpen ? keypad : 0;
+            if (Build.VERSION.SDK_INT >= 30) {{
+                WindowInsets rootInsets = decorRoot.getRootWindowInsets();
+                if (rootInsets != null) {{
+                    int imeB = rootInsets.getInsets(WindowInsets.Type.ime()).bottom;
+                    int sysB = {sys_bottom_expr};
+                    targetBottom = Math.max(sysB, imeB > 0 ? imeB : targetBottom);
+                }}
+            }}
+            android.view.ViewGroup.MarginLayoutParams cur =
+                (android.view.ViewGroup.MarginLayoutParams) webView.getLayoutParams();
+            if (cur != null && cur.bottomMargin != targetBottom) {{
+                cur.bottomMargin = targetBottom;
+                webView.setLayoutParams(cur);
+            }}
+        }});
+        contentParent.requestApplyInsets();
 {fullscreen_block}
         if (savedInstanceState != null) {{
             webView.restoreState(savedInstanceState);
         }} else {{
             webView.loadUrl({start_url_lit});
+        }}
+    }}
+
+    private void applyWebViewMargins(int left, int top, int right, int bottom) {{
+        if (webView == null) return;
+        android.view.ViewGroup.MarginLayoutParams lp =
+            (android.view.ViewGroup.MarginLayoutParams) webView.getLayoutParams();
+        if (lp == null) return;
+        if (lp.leftMargin != left || lp.topMargin != top || lp.rightMargin != right || lp.bottomMargin != bottom) {{
+            lp.setMargins(left, top, right, bottom);
+            webView.setLayoutParams(lp);
         }}
     }}
 
@@ -1030,7 +1084,8 @@ mod tests {
         assert!(manifest.contains("windowSoftInputMode=\"adjustResize\""));
         let java = render_main_activity_java(&cfg);
         assert!(java.contains("onShowFileChooser"));
-        assert!(java.contains("setOnApplyWindowInsetsListener"));
+        assert!(java.contains("applyWebViewMargins"));
+        assert!(java.contains("setDecorFitsSystemWindows"));
         assert!(!java.contains("loadInjectScript"));
         let mut with_inj = cfg;
         with_inj.inject_script = Some("console.log('hi');");
