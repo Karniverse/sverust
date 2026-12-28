@@ -1138,6 +1138,8 @@ General Options:
   --title <TEXT>         Window title (desktop) or launcher app name (Android)
   --keep-external-links  Open off-origin / target="_blank" links INSIDE the app
                          instead of the OS browser (works for --desktop & --android)
+  --inject-js <FILE>     Inject custom JS into pages (--desktop & --android)
+  --inject-css <FILE>    Inject custom CSS <style> into pages (--desktop & --android)
   -h, --help             Show this help
 
 HTTP Server Mode (default when neither --desktop nor --android is set):

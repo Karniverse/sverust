@@ -75,6 +75,8 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--icon <IMG>` | built-in Sverust icon | Custom icon (`png`, `jpg`, `ico`, `webp`, `bmp`, `gif`) for `.exe`/taskbar/tray or Android launcher |
 | `--title <TEXT>` | inferred name | Window title (`--desktop`) or app launcher name (`--android`) |
 | `--keep-external-links` | off (opens OS browser) | **Keep off-origin / `target="_blank"` links inside the app** instead of opening the default OS browser (**both `--desktop` and `--android`**) |
+| `--inject-js <FILE>` | off (0 bytes added) | Inject a custom `.js` file into loaded pages (**both `--desktop` and `--android`**) |
+| `--inject-css <FILE>` | off (0 bytes added) | Inject a custom `.css` file as `<style id="sverust-inject-css">` (**both `--desktop` and `--android`**) |
 | `-h`, `--help` | — | Show help for `pack` |
 
 ### HTTP Server Mode *(default when neither `--desktop` nor `--android` is set)*
@@ -126,9 +128,26 @@ cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon
 # Website URL as an Android APK keeping links inside the app
 cargo sverust pack https://example.com --android --keep-external-links --out ./out
 
+# Hide unwanted elements with custom CSS + JS (works on both --android and --desktop)
+cargo sverust pack https://gemini.google.com --android --inject-css ./hide.css --inject-js ./patch.js --out ./out
+
 # Local HTML as an Android APK with LAN http/ws allowed and visible status bar
 cargo sverust pack ./AriaNg.html --android --cleartext --no-fullscreen --out ./out
 ```
+
+*(Tip for dynamic SPAs like Gemini: CSS rules with `display: none !important` hide static buttons immediately, while JS can watch dynamic elements cleanly with a `MutationObserver`:)*
+
+```js
+// patch.js — idempotent guard avoids double observers on SPA reloads
+if (!window.__sverustPatch) {
+  window.__sverustPatch = true;
+  const hide = () => document.querySelectorAll('a[href*="get-app"]').forEach((el) => el.remove());
+  hide();
+  new MutationObserver(hide).observe(document.documentElement, { childList: true, subtree: true });
+}
+```
+
+Android APKs automatically enable soft-keyboard resizing (`adjustResize` + `WindowInsets.Type.ime()` padding, including fullscreen mode) and native `<input type="file">` pickers (`WebChromeClient.onShowFileChooser`, single & multiple files, zero extra storage permissions). When neither `--inject-js` nor `--inject-css` is passed, zero injection code or asset bytes are added.
 
 ---
 

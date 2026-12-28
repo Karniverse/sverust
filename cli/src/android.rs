@@ -23,6 +23,7 @@ pub struct AndroidPackConfig<'a> {
     pub fullscreen: bool,
     pub cleartext: bool,
     pub open_external_links: bool,
+    pub inject_script: Option<&'a str>,
     pub custom_icon: Option<&'a Path>,
     pub keystore: Option<&'a Path>,
     pub ks_pass: Option<&'a str>,
@@ -254,6 +255,7 @@ fn render_manifest(cfg: &AndroidPackConfig<'_>, target_api: u32) -> String {
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -446,35 +448,114 @@ fn render_main_activity_java(cfg: &AndroidPackConfig<'_>) -> String {
         String::new()
     };
 
+    let inject_imports = if cfg.inject_script.is_some() {
+        "import java.io.ByteArrayOutputStream;\n"
+    } else {
+        ""
+    };
+    let inject_field = if cfg.inject_script.is_some() {
+        "    private String injectJs;\n"
+    } else {
+        ""
+    };
+    let inject_load = if cfg.inject_script.is_some() {
+        "        injectJs = loadInjectScript();\n"
+    } else {
+        ""
+    };
+    let inject_callback = if cfg.inject_script.is_some() {
+        r#"
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (injectJs != null && !injectJs.isEmpty()) {
+                    view.evaluateJavascript(injectJs, null);
+                }
+            }
+"#
+    } else {
+        ""
+    };
+    let inject_loader_fn = if cfg.inject_script.is_some() {
+        r#"
+    private String loadInjectScript() {
+        try (InputStream is = getAssets().open("sverust-inject.js");
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+"#
+    } else {
+        ""
+    };
+    let insets_body = if cfg.fullscreen {
+        r#"            int bottom = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                bottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            } else {
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, 0, 0, bottom);
+            return insets;"#
+    } else {
+        r#"            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                v.setPadding(sys.left, sys.top, sys.right, Math.max(sys.bottom, imeBottom));
+            } else {
+                v.setPadding(
+                    insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom()
+                );
+            }
+            return insets;"#
+    };
+
     format!(
         r#"package {pkg};
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
+{inject_imports}import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 public class MainActivity extends Activity {{
+    private static final int FILE_CHOOSER_REQ = 1001;
     private WebView webView;
-
+    private ValueCallback<Uri[]> filePathCallback;
+{inject_field}
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
         webView.setBackgroundColor(Color.WHITE);
-
+{inject_load}
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -484,10 +565,44 @@ public class MainActivity extends Activity {{
         settings.setLoadWithOverviewMode(true);
 {mixed_content}
 
-        webView.setWebViewClient(new WebViewClient() {{{intercept_method}{nav_handler}
+        webView.setWebViewClient(new WebViewClient() {{{intercept_method}{nav_handler}{inject_callback}
+        }});
+
+        webView.setWebChromeClient(new WebChromeClient() {{
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {{
+                if (filePathCallback != null) {{
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }}
+                filePathCallback = callback;
+                Intent intent;
+                try {{
+                    intent = params.createIntent();
+                }} catch (Exception e) {{
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                }}
+                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {{
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }}
+                try {{
+                    startActivityForResult(intent, FILE_CHOOSER_REQ);
+                    return true;
+                }} catch (Exception e) {{
+                    filePathCallback = null;
+                    return false;
+                }}
+            }}
+        }});
+
+        webView.setOnApplyWindowInsetsListener((v, insets) -> {{
+{insets_body}
         }});
 
         setContentView(webView);
+        webView.requestApplyInsets();
 {fullscreen_block}
         if (savedInstanceState != null) {{
             webView.restoreState(savedInstanceState);
@@ -496,6 +611,28 @@ public class MainActivity extends Activity {{
         }}
     }}
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FILE_CHOOSER_REQ || filePathCallback == null) {{
+            return;
+        }}
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {{
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {{
+                results = new Uri[clip.getItemCount()];
+                for (int i = 0; i < clip.getItemCount(); i++) {{
+                    results[i] = clip.getItemAt(i).getUri();
+                }}
+            }} else {{
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            }}
+        }}
+        filePathCallback.onReceiveValue(results);
+        filePathCallback = null;
+    }}
+{inject_loader_fn}
     private void openExternal(Uri uri) {{
         try {{
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -568,6 +705,10 @@ public class MainActivity extends Activity {{
 
     @Override
     protected void onDestroy() {{
+        if (filePathCallback != null) {{
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }}
         if (webView != null) {{
             webView.destroy();
             webView = null;
@@ -731,6 +872,11 @@ pub fn build_apk(cfg: &AndroidPackConfig<'_>, out_dir: Option<&Path>) -> Result<
             })?;
         }
     }
+    let has_assets_dir = (cfg.remote_url.is_none() && !cfg.files.is_empty()) || cfg.inject_script.is_some();
+    if let Some(script) = cfg.inject_script {
+        std::fs::write(assets_dir.join("sverust-inject.js"), script)
+            .map_err(|e| format!("failed to write assets/sverust-inject.js: {e}"))?;
+    }
 
     // 2. Compile & link resources with aapt2
     let compiled_res = work_dir.join("compiled_res.zip");
@@ -792,7 +938,7 @@ pub fn build_apk(cfg: &AndroidPackConfig<'_>, out_dir: Option<&Path>) -> Result<
         .arg("-C")
         .arg(&dex_dir)
         .arg("classes.dex");
-    if cfg.remote_url.is_none() && !cfg.files.is_empty() {
+    if has_assets_dir {
         cmd.arg("-C").arg(&work_dir).arg("assets");
     }
     run_checked(cmd, "jar uf")?;
@@ -872,6 +1018,7 @@ mod tests {
             fullscreen: true,
             cleartext: true,
             open_external_links: true,
+            inject_script: None,
             custom_icon: None,
             keystore: None,
             ks_pass: None,
@@ -880,6 +1027,16 @@ mod tests {
         let manifest = render_manifest(&cfg, 35);
         assert!(manifest.contains("Theme.DeviceDefault.NoActionBar.Fullscreen"));
         assert!(manifest.contains("usesCleartextTraffic=\"true\""));
+        assert!(manifest.contains("windowSoftInputMode=\"adjustResize\""));
+        let java = render_main_activity_java(&cfg);
+        assert!(java.contains("onShowFileChooser"));
+        assert!(java.contains("setOnApplyWindowInsetsListener"));
+        assert!(!java.contains("loadInjectScript"));
+        let mut with_inj = cfg;
+        with_inj.inject_script = Some("console.log('hi');");
+        let java_inj = render_main_activity_java(&with_inj);
+        assert!(java_inj.contains("loadInjectScript"));
+        assert!(java_inj.contains("onPageFinished"));
         assert_eq!(
             render_strings_xml("AriaNg & Co"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">AriaNg &amp; Co</string>\n</resources>\n"

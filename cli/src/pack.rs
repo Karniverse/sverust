@@ -26,6 +26,8 @@ pub struct PackOptions {
     pub no_tray: bool,
     pub disable_gpu: bool,
     pub keep_external_links: bool,
+    pub inject_js: Option<PathBuf>,
+    pub inject_css: Option<PathBuf>,
     pub android: bool,
     pub package_id: Option<String>,
     pub version_name: String,
@@ -57,6 +59,8 @@ impl Default for PackOptions {
             no_tray: false,
             disable_gpu: false,
             keep_external_links: false,
+            inject_js: None,
+            inject_css: None,
             android: false,
             package_id: None,
             version_name: "1.0.0".to_string(),
@@ -91,6 +95,36 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--keep-external-links" {
             opts.keep_external_links = true;
+            i += 1;
+        } else if arg == "--inject-js" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--inject-js`".to_string())?;
+            if val.is_empty() {
+                return Err("`--inject-js` cannot be empty".into());
+            }
+            opts.inject_js = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--inject-js=") {
+            if val.is_empty() {
+                return Err("`--inject-js` cannot be empty".into());
+            }
+            opts.inject_js = Some(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--inject-css" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--inject-css`".to_string())?;
+            if val.is_empty() {
+                return Err("`--inject-css` cannot be empty".into());
+            }
+            opts.inject_css = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--inject-css=") {
+            if val.is_empty() {
+                return Err("`--inject-css` cannot be empty".into());
+            }
+            opts.inject_css = Some(PathBuf::from(val));
             i += 1;
         } else if arg == "--android" {
             opts.android = true;
@@ -320,7 +354,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --android, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --inject-js, --inject-css, --android, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -994,6 +1028,7 @@ pub fn render_desktop_main_rs(
     with_tray: bool,
     disable_gpu: bool,
     open_external_links: bool,
+    has_inject_script: bool,
 ) -> String {
     let icon_sz = icon::RUNTIME_ICON_SIZE;
     let mut entries = String::new();
@@ -1158,6 +1193,12 @@ fn desktop_origin() -> &'static str {{
             }
         }
         None => "sverust.localhost".to_string(),
+    };
+
+    let inject_snippet = if has_inject_script {
+        "    wv_builder = wv_builder.with_initialization_script(include_str!(\"../assets/sverust-inject.js\"));\n"
+    } else {
+        ""
     };
 
     let nav_snippet = if open_external_links {
@@ -1410,7 +1451,7 @@ fn build_webview(
         }}
         wv_builder = wv_builder.with_additional_browser_args(args);
     }}
-{nav_snippet}
+{inject_snippet}{nav_snippet}
     let wv = wv_builder.build(window)?;
     attach_process_failed_handler(&wv, proxy);
     Ok(wv)
@@ -1713,6 +1754,7 @@ pub fn write_desktop_wrapper_crate(
     with_tray: bool,
     disable_gpu: bool,
     open_external_links: bool,
+    inject_script: Option<&str>,
 ) -> Result<(), String> {
     let mut sorted = files.to_vec();
     sorted.sort_by(|a, b| a.url_path.cmp(&b.url_path));
@@ -1721,6 +1763,13 @@ pub fn write_desktop_wrapper_crate(
     std::fs::create_dir_all(&src_dir)
         .map_err(|e| format!("failed to create `{}`: {e}", src_dir.display()))?;
     icon::write_desktop_icon_assets(crate_dir, custom_icon)?;
+    if let Some(script) = inject_script {
+        let assets_dir = crate_dir.join("assets");
+        std::fs::create_dir_all(&assets_dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", assets_dir.display()))?;
+        std::fs::write(assets_dir.join("sverust-inject.js"), script)
+            .map_err(|e| format!("failed to write desktop assets/sverust-inject.js: {e}"))?;
+    }
     std::fs::write(crate_dir.join("build.rs"), render_desktop_build_rs())
         .map_err(|e| format!("failed to write desktop wrapper build.rs: {e}"))?;
     std::fs::write(
@@ -1741,10 +1790,44 @@ pub fn write_desktop_wrapper_crate(
             with_tray,
             disable_gpu,
             open_external_links,
+            inject_script.is_some(),
         ),
     )
     .map_err(|e| format!("failed to write desktop wrapper src/main.rs: {e}"))?;
     Ok(())
+}
+
+fn build_injection_script(inject_css: Option<&str>, inject_js: Option<&str>) -> Result<Option<String>, String> {
+    if inject_css.is_none() && inject_js.is_none() {
+        return Ok(None);
+    }
+    let mut out = String::new();
+    if let Some(css) = inject_css {
+        let css_json = serde_json::to_string(css)
+            .map_err(|e| format!("failed to escape CSS for injection: {e}"))?;
+        let _ = writeln!(
+            out,
+            "(function(){{var c={css_json};function a(){{var r=document.head||document.documentElement;if(!r)return;var s=document.getElementById('sverust-inject-css')||document.createElement('style');s.id='sverust-inject-css';s.textContent=c;r.appendChild(s);}}if(document.head)a();else document.addEventListener('DOMContentLoaded',a,{{once:true}});}})();"
+        );
+    }
+    if let Some(js) = inject_js {
+        out.push_str(js);
+        if !js.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    Ok(Some(out))
+}
+
+fn read_optional_utf8(cwd: &Path, path: Option<&Path>, flag: &str) -> Result<Option<String>, String> {
+    let Some(p) = path else { return Ok(None); };
+    let resolved = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    if !resolved.is_file() {
+        return Err(format!("{flag} file `{}` does not exist", resolved.display()));
+    }
+    let raw = std::fs::read_to_string(&resolved)
+        .map_err(|e| format!("failed to read {flag} file `{}`: {e}", resolved.display()))?;
+    Ok(Some(raw.trim_start_matches('\u{feff}').to_string()))
 }
 
 pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
@@ -1753,6 +1836,9 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
 
     if opts.desktop && opts.android {
         return Err("choose either `--desktop` or `--android`, not both".into());
+    }
+    if !opts.desktop && !opts.android && (opts.inject_js.is_some() || opts.inject_css.is_some()) {
+        return Err("`--inject-js` and `--inject-css` require `--desktop` or `--android`".into());
     }
 
     if opts.desktop
@@ -1847,6 +1933,10 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
         None
     };
 
+    let inject_css_raw = read_optional_utf8(cwd, opts.inject_css.as_deref(), "--inject-css")?;
+    let inject_js_raw = read_optional_utf8(cwd, opts.inject_js.as_deref(), "--inject-js")?;
+    let inject_script = build_injection_script(inject_css_raw.as_deref(), inject_js_raw.as_deref())?;
+
     if opts.android {
         let title = opts.title.as_deref().unwrap_or(&bin_name);
         let package_id = opts
@@ -1880,6 +1970,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             fullscreen: opts.fullscreen,
             cleartext,
             open_external_links: !opts.keep_external_links,
+            inject_script: inject_script.as_deref(),
             custom_icon: custom_icon_resolved.as_deref(),
             keystore: opts.keystore.as_deref(),
             ks_pass: opts.ks_pass.as_deref(),
@@ -1934,6 +2025,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             with_tray,
             opts.disable_gpu,
             !opts.keep_external_links,
+            inject_script.as_deref(),
         )?;
     } else {
         write_wrapper_crate(
