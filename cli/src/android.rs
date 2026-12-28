@@ -23,6 +23,8 @@ pub struct AndroidPackConfig<'a> {
     pub fullscreen: bool,
     pub cleartext: bool,
     pub open_external_links: bool,
+    pub allow_media: bool,
+    pub orientation: Option<&'a str>,
     pub inject_script: Option<&'a str>,
     pub custom_icon: Option<&'a Path>,
     pub keystore: Option<&'a Path>,
@@ -235,6 +237,16 @@ fn render_manifest(cfg: &AndroidPackConfig<'_>, target_api: u32) -> String {
         "@android:style/Theme.DeviceDefault.NoActionBar"
     };
     let cleartext = if cfg.cleartext { "true" } else { "false" };
+    let orientation_attr = match cfg.orientation {
+        Some("portrait") => "\n            android:screenOrientation=\"portrait\"",
+        Some("landscape") => "\n            android:screenOrientation=\"landscape\"",
+        _ => "",
+    };
+    let media_perms = if cfg.allow_media {
+        "    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n    <uses-permission android:name=\"android.permission.CAMERA\" />\n    <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />\n"
+    } else {
+        ""
+    };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -244,7 +256,8 @@ fn render_manifest(cfg: &AndroidPackConfig<'_>, target_api: u32) -> String {
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="{target_api}" />
     <uses-permission android:name="android.permission.INTERNET" />
-
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+{media_perms}
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -255,7 +268,7 @@ fn render_manifest(cfg: &AndroidPackConfig<'_>, target_api: u32) -> String {
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize"
+            android:windowSoftInputMode="adjustResize"{orientation_attr}
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -495,6 +508,80 @@ fn render_main_activity_java(cfg: &AndroidPackConfig<'_>) -> String {
     } else {
         ""
     };
+    let media_imports = if cfg.allow_media {
+        "import android.Manifest;\nimport android.content.pm.PackageManager;\nimport android.webkit.PermissionRequest;\nimport java.util.ArrayList;\n"
+    } else {
+        ""
+    };
+    let media_field = if cfg.allow_media {
+        "    private static final int MEDIA_PERM_REQ = 1002;\n    private PermissionRequest pendingMediaRequest;\n"
+    } else {
+        ""
+    };
+    let media_chrome_cb = if cfg.allow_media {
+        r#"
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                ArrayList<String> need = new ArrayList<>();
+                for (String res : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                            && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        need.add(Manifest.permission.RECORD_AUDIO);
+                    } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                            && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        need.add(Manifest.permission.CAMERA);
+                    }
+                }
+                if (need.isEmpty()) {
+                    request.grant(request.getResources());
+                } else {
+                    if (pendingMediaRequest != null) {
+                        pendingMediaRequest.deny();
+                    }
+                    pendingMediaRequest = request;
+                    requestPermissions(need.toArray(new String[0]), MEDIA_PERM_REQ);
+                }
+            }
+"#
+    } else {
+        ""
+    };
+    let media_perm_result = if cfg.allow_media {
+        r#"
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == MEDIA_PERM_REQ && pendingMediaRequest != null) {
+            ArrayList<String> granted = new ArrayList<>();
+            for (String res : pendingMediaRequest.getResources()) {
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    granted.add(res);
+                } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                        && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    granted.add(res);
+                } else if (!PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                        && !PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                    granted.add(res);
+                }
+            }
+            if (granted.isEmpty()) {
+                pendingMediaRequest.deny();
+            } else {
+                pendingMediaRequest.grant(granted.toArray(new String[0]));
+            }
+            pendingMediaRequest = null;
+        }
+    }
+"#
+    } else {
+        ""
+    };
+    let media_destroy = if cfg.allow_media {
+        "        if (pendingMediaRequest != null) {\n            pendingMediaRequest.deny();\n            pendingMediaRequest = null;\n        }\n"
+    } else {
+        ""
+    };
     let sys_bottom_expr = if cfg.fullscreen {
         "0"
     } else {
@@ -539,14 +626,18 @@ fn render_main_activity_java(cfg: &AndroidPackConfig<'_>) -> String {
         r#"package {pkg};
 
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.View;
 import android.view.WindowInsets;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -554,7 +645,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import java.io.ByteArrayInputStream;
+{media_imports}import java.io.ByteArrayInputStream;
 {inject_imports}import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -564,7 +655,7 @@ public class MainActivity extends Activity {{
     private static final int FILE_CHOOSER_REQ = 1001;
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
-{inject_field}
+{media_field}{inject_field}
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
@@ -609,6 +700,31 @@ public class MainActivity extends Activity {{
                     filePathCallback = null;
                     return false;
                 }}
+            }}
+{media_chrome_cb}        }});
+
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {{
+            if (url == null) return;
+            Uri uri = Uri.parse(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https")) {{
+                openExternal(uri);
+                return;
+            }}
+            try {{
+                DownloadManager.Request req = new DownloadManager.Request(uri);
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null) req.addRequestHeader("Cookie", cookie);
+                if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
+                String filename = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                req.setMimeType(mimeType);
+                req.setTitle(filename);
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (dm != null) dm.enqueue(req);
+            }} catch (Exception e) {{
+                openExternal(uri);
             }}
         }});
 
@@ -686,7 +802,7 @@ public class MainActivity extends Activity {{
         filePathCallback.onReceiveValue(results);
         filePathCallback = null;
     }}
-{inject_loader_fn}
+{media_perm_result}{inject_loader_fn}
     private void openExternal(Uri uri) {{
         try {{
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -759,7 +875,7 @@ public class MainActivity extends Activity {{
 
     @Override
     protected void onDestroy() {{
-        if (filePathCallback != null) {{
+{media_destroy}        if (filePathCallback != null) {{
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;
         }}
@@ -1012,9 +1128,14 @@ pub fn build_apk(cfg: &AndroidPackConfig<'_>, out_dir: Option<&Path>) -> Result<
         }
         let pass = cfg
             .ks_pass
-            .ok_or_else(|| "`--ks-pass <PASS>` is required with `--keystore`".to_string())?;
+            .map(str::to_string)
+            .or_else(|| std::env::var("SVERUST_KS_PASS").ok().filter(|s| !s.is_empty()))
+            .ok_or_else(|| {
+                "`--ks-pass <PASS>` (or `SVERUST_KS_PASS` env var) is required with `--keystore`"
+                    .to_string()
+            })?;
         let alias = cfg.ks_alias.unwrap_or("key0");
-        (custom_ks.to_path_buf(), pass.to_string(), alias.to_string())
+        (custom_ks.to_path_buf(), pass, alias.to_string())
     } else {
         ensure_debug_keystore()?
     };
@@ -1072,6 +1193,8 @@ mod tests {
             fullscreen: true,
             cleartext: true,
             open_external_links: true,
+            allow_media: false,
+            orientation: None,
             inject_script: None,
             custom_icon: None,
             keystore: None,
@@ -1082,16 +1205,26 @@ mod tests {
         assert!(manifest.contains("Theme.DeviceDefault.NoActionBar.Fullscreen"));
         assert!(manifest.contains("usesCleartextTraffic=\"true\""));
         assert!(manifest.contains("windowSoftInputMode=\"adjustResize\""));
+        assert!(!manifest.contains("RECORD_AUDIO"));
+        assert!(!manifest.contains("screenOrientation"));
         let java = render_main_activity_java(&cfg);
         assert!(java.contains("onShowFileChooser"));
+        assert!(java.contains("setDownloadListener"));
         assert!(java.contains("applyWebViewMargins"));
         assert!(java.contains("setDecorFitsSystemWindows"));
         assert!(!java.contains("loadInjectScript"));
-        let mut with_inj = cfg;
-        with_inj.inject_script = Some("console.log('hi');");
-        let java_inj = render_main_activity_java(&with_inj);
+        assert!(!java.contains("onPermissionRequest"));
+        let mut with_opts = cfg;
+        with_opts.inject_script = Some("console.log('hi');");
+        with_opts.allow_media = true;
+        with_opts.orientation = Some("portrait");
+        let manifest_opts = render_manifest(&with_opts, 35);
+        assert!(manifest_opts.contains("RECORD_AUDIO"));
+        assert!(manifest_opts.contains("screenOrientation=\"portrait\""));
+        let java_inj = render_main_activity_java(&with_opts);
         assert!(java_inj.contains("loadInjectScript"));
         assert!(java_inj.contains("onPageFinished"));
+        assert!(java_inj.contains("onPermissionRequest"));
         assert_eq!(
             render_strings_xml("AriaNg & Co"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">AriaNg &amp; Co</string>\n</resources>\n"

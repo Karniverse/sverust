@@ -79,7 +79,7 @@ Off by default so server builds pull zero GUI/WebView dependencies. Uses OS WebV
   - `DesktopOptions::new(title)`
   - `.size(width, height)` / `.min_size(width, height)`
   - `.resizable(bool)` / `.maximized(bool)` / `.devtools(bool)` / `.disable_gpu(bool)`
-  - `.remember_window(bool)` (default `true`) / `.open_external_links(bool)` (default `true`)
+  - `.remember_window(bool)` (default `true`) / `.open_external_links(bool)` (default `true`) / `.single_instance(bool)` (default `false`)
   - `.initial_path("/dashboard")`
 
 Note: custom-protocol responses are buffered in memory (up to `64 MiB` per response), and `/_sverust/revalidation` returns `204 No Content` so `EventSource` does not hang or reconnect.

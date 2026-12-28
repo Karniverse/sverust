@@ -96,6 +96,7 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--height <PX>` | `720` | Initial window height (logical pixels) |
 | `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
 | `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default (useful if a GPU driver causes blank/crashed frames) |
+| `--single-instance` | off (0 bytes added) | Prevent multiple running copies via OS `File::try_lock` (zero open ports) |
 | `--keep-external-links` | off | Keep off-origin / `target="_blank"` links inside the window |
 
 *(Window size/position is remembered automatically in `%LOCALAPPDATA%\sverust-desktop\<name>\window-state.json`.)*
@@ -108,12 +109,14 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--package <ID>` | `com.sverust.<name>` | Android application package ID (must have 2+ dot-separated segments) |
 | `--version-name <VER>` | `1.0.0` | Manifest `android:versionName` |
 | `--version-code <N>` | `1` | Manifest `android:versionCode` (integer >= 1) |
+| `--orientation <MODE>` | `sensor` | Lock screen orientation: `portrait`, `landscape`, or `sensor` |
 | `--fullscreen` | **ON** | Immersive fullscreen mode (default) |
 | `--no-fullscreen` | off | Keep Android status and navigation bars visible |
 | `--cleartext` | off (auto-ON for `http://` URLs) | Allow plain `http://` / `ws://` LAN connections (e.g., AriaNg → Orange Pi) |
+| `--allow-media` | off (0 extra perms/bytes) | Opt-in mic/camera permissions & WebRTC prompt forwarding (e.g., voice chat) |
 | `--keep-external-links` | off | **Keep off-origin links inside the app WebView** instead of launching Android's browser |
 | `--keystore <PATH>` | auto debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
-| `--ks-pass <PASS>` | `android` (debug) | Keystore password (required with `--keystore`) |
+| `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var instead) |
 | `--ks-alias <ALIAS>` | `key0` (custom) | Key alias inside `--keystore` |
 
 ### `pack` Examples

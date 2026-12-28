@@ -221,6 +221,7 @@ pub struct DesktopOptions {
     pub disable_gpu: bool,
     pub remember_window: bool,
     pub open_external_links: bool,
+    pub single_instance: bool,
     pub initial_path: String,
 }
 
@@ -244,8 +245,15 @@ impl DesktopOptions {
             disable_gpu: false,
             remember_window: true,
             open_external_links: true,
+            single_instance: false,
             initial_path: "/".to_string(),
         }
+    }
+
+    /// Prevent multiple copies of this desktop app from running at once (zero open ports).
+    pub fn single_instance(mut self, enabled: bool) -> Self {
+        self.single_instance = enabled;
+        self
     }
 
     pub fn size(mut self, width: f64, height: f64) -> Self {
@@ -469,6 +477,20 @@ fn build_desktop_webview(
         wv_builder = wv_builder.with_additional_browser_args(args);
     }
     let webview = wv_builder
+        .with_download_started_handler(|_url, dest| {
+            if let Some(dir) = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| PathBuf::from(h).join("Downloads"))
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                let name = dest
+                    .file_name()
+                    .map(|n| n.to_os_string())
+                    .unwrap_or_else(|| std::ffi::OsString::from("download"));
+                *dest = dir.join(name);
+            }
+            true
+        })
         .build(window)
         .map_err(|e| io::Error::other(format!("failed to initialize OS webview: {e}")))?;
     attach_process_failed_handler(&webview, proxy);
@@ -519,6 +541,28 @@ impl App {
                 disable_gpu = false;
             }
         }
+        let _instance_lock = if options.single_instance {
+            let lock_path = window_state_path(&options.title).map(|p| p.with_file_name("instance.lock"));
+            if let Some(path) = lock_path {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(path)?;
+                if file.try_lock().is_err() {
+                    return Ok(());
+                }
+                Some(file)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let saved = if options.remember_window {
             load_window_state(&options.title)

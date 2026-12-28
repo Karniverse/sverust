@@ -26,9 +26,12 @@ pub struct PackOptions {
     pub no_tray: bool,
     pub disable_gpu: bool,
     pub keep_external_links: bool,
+    pub single_instance: bool,
     pub inject_js: Option<PathBuf>,
     pub inject_css: Option<PathBuf>,
     pub android: bool,
+    pub allow_media: bool,
+    pub orientation: Option<String>,
     pub package_id: Option<String>,
     pub version_name: String,
     pub version_code: u32,
@@ -59,9 +62,12 @@ impl Default for PackOptions {
             no_tray: false,
             disable_gpu: false,
             keep_external_links: false,
+            single_instance: false,
             inject_js: None,
             inject_css: None,
             android: false,
+            allow_media: false,
+            orientation: None,
             package_id: None,
             version_name: "1.0.0".to_string(),
             version_code: 1,
@@ -95,6 +101,27 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--keep-external-links" {
             opts.keep_external_links = true;
+            i += 1;
+        } else if arg == "--single-instance" {
+            opts.single_instance = true;
+            i += 1;
+        } else if arg == "--allow-media" {
+            opts.allow_media = true;
+            i += 1;
+        } else if arg == "--orientation" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--orientation`".to_string())?;
+            match val.as_str() {
+                "portrait" | "landscape" | "sensor" => opts.orientation = Some(val.clone()),
+                _ => return Err(format!("invalid `--orientation` value `{val}` (expected portrait, landscape, or sensor)")),
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--orientation=") {
+            match val {
+                "portrait" | "landscape" | "sensor" => opts.orientation = Some(val.to_string()),
+                _ => return Err(format!("invalid `--orientation` value `{val}` (expected portrait, landscape, or sensor)")),
+            }
             i += 1;
         } else if arg == "--inject-js" {
             let val = args
@@ -354,7 +381,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --inject-js, --inject-css, --android, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --inject-js, --inject-css, --android, --allow-media, --orientation, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -1028,6 +1055,7 @@ pub fn render_desktop_main_rs(
     with_tray: bool,
     disable_gpu: bool,
     open_external_links: bool,
+    single_instance: bool,
     has_inject_script: bool,
 ) -> String {
     let icon_sz = icon::RUNTIME_ICON_SIZE;
@@ -1201,6 +1229,34 @@ fn desktop_origin() -> &'static str {{
         ""
     };
 
+    let single_instance_guard = if single_instance {
+        "    let _instance_lock = match acquire_single_instance_lock() {\n        Some(f) => f,\n        None => return Ok(()),\n    };\n"
+    } else {
+        ""
+    };
+    let single_instance_fn = if single_instance {
+        r#"fn acquire_single_instance_lock() -> Option<std::fs::File> {
+    let path = window_state_path()?.with_file_name("instance.lock");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+"#
+    } else {
+        ""
+    };
+
     let nav_snippet = if open_external_links {
         format!(
             r#"    wv_builder = wv_builder
@@ -1248,6 +1304,7 @@ fn window_state_path() -> Option<std::path::PathBuf> {{
     Some(base.join("sverust-desktop").join(APP_ID).join("window-state.json"))
 }}
 
+{single_instance_fn}
 fn load_window_state() -> Option<WindowState> {{
     let path = window_state_path()?;
     let raw = std::fs::read_to_string(path).ok()?;
@@ -1452,6 +1509,20 @@ fn build_webview(
         wv_builder = wv_builder.with_additional_browser_args(args);
     }}
 {inject_snippet}{nav_snippet}
+    wv_builder = wv_builder.with_download_started_handler(|_url, dest| {{
+        if let Some(dir) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+        {{
+            let _ = std::fs::create_dir_all(&dir);
+            let name = dest
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_else(|| std::ffi::OsString::from("download"));
+            *dest = dir.join(name);
+        }}
+        true
+    }});
     let wv = wv_builder.build(window)?;
     attach_process_failed_handler(&wv, proxy);
     Ok(wv)
@@ -1529,6 +1600,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         .build()?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
+{single_instance_guard}
     let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
     let mut recovery = CrashRecovery::new();
     let mut visible = true;
@@ -1671,6 +1743,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let window = wb.build(&event_loop)?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
+{single_instance_guard}
     let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
     let mut recovery = CrashRecovery::new();
     let mut last_minimized = window.is_minimized();
@@ -1754,6 +1827,7 @@ pub fn write_desktop_wrapper_crate(
     with_tray: bool,
     disable_gpu: bool,
     open_external_links: bool,
+    single_instance: bool,
     inject_script: Option<&str>,
 ) -> Result<(), String> {
     let mut sorted = files.to_vec();
@@ -1790,6 +1864,7 @@ pub fn write_desktop_wrapper_crate(
             with_tray,
             disable_gpu,
             open_external_links,
+            single_instance,
             inject_script.is_some(),
         ),
     )
@@ -1970,6 +2045,8 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             fullscreen: opts.fullscreen,
             cleartext,
             open_external_links: !opts.keep_external_links,
+            allow_media: opts.allow_media,
+            orientation: opts.orientation.as_deref(),
             inject_script: inject_script.as_deref(),
             custom_icon: custom_icon_resolved.as_deref(),
             keystore: opts.keystore.as_deref(),
@@ -2025,6 +2102,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             with_tray,
             opts.disable_gpu,
             !opts.keep_external_links,
+            opts.single_instance,
             inject_script.as_deref(),
         )?;
     } else {

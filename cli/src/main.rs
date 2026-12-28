@@ -709,12 +709,21 @@ fn ensure_deps_installed(root: &Path, opts: &DevOptions) -> Result<(), String> {
     }
 }
 
-fn build_and_spawn_dev(root: &Path, bin_name: &str, server_args: &[String]) -> Result<Child, String> {
-    let cfg = config::Config::load(root)?;
-    let manifest = discovery::discover(root)?;
-    bundler::write_empty_static_html_rs(root)?;
-    let build_id = bundler::build_bundles(root, &manifest, &cfg, false)?;
-    println!("[sverust] dev bundle ready (build_id={build_id})");
+fn build_and_spawn_dev(
+    root: &Path,
+    bin_name: &str,
+    server_args: &[String],
+    rebundle: bool,
+) -> Result<Child, String> {
+    if rebundle || !root.join("dist/routes.rs").is_file() {
+        let cfg = config::Config::load(root)?;
+        let manifest = discovery::discover(root)?;
+        bundler::write_empty_static_html_rs(root)?;
+        let build_id = bundler::build_bundles(root, &manifest, &cfg, false)?;
+        println!("[sverust] dev bundle ready (build_id={build_id})");
+    } else {
+        println!("[sverust] Rust-only change detected — skipping JS/CSS rebundle");
+    }
 
     let status = Command::new("cargo")
         .arg("build")
@@ -739,7 +748,7 @@ fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
     warn_if_sverust_version_mismatch(root);
 
     if !opts.watch {
-        let mut child = build_and_spawn_dev(root, &bin_name, &opts.server_args)?;
+        let mut child = build_and_spawn_dev(root, &bin_name, &opts.server_args, true)?;
         let status = child
             .wait()
             .map_err(|e| format!("failed waiting for dev server: {e}"))?;
@@ -750,7 +759,7 @@ fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
     }
 
     let mut snap = take_snapshot(root);
-    let mut child: Option<Child> = match build_and_spawn_dev(root, &bin_name, &opts.server_args) {
+    let mut child: Option<Child> = match build_and_spawn_dev(root, &bin_name, &opts.server_args, true) {
         Ok(c) => Some(c),
         Err(err) => {
             eprintln!("[sverust] Initial build failed: {err}");
@@ -786,11 +795,24 @@ fn cmd_dev(root: &Path, opts: &DevOptions) -> Result<(), String> {
         if next != snap {
             // Short debounce so editor multi-file writes settle before rebuilding.
             std::thread::sleep(Duration::from_millis(200));
-            snap = take_snapshot(root);
+            let settled = take_snapshot(root);
+            let app_dir = root.join("app");
+            let pub_dir = root.join("public");
+            let cfg_file = root.join(".sverust.config");
+            let pkg_file = root.join("package.json");
+            let needs_bundle = |p: &Path| {
+                p.starts_with(&app_dir)
+                    || p.starts_with(&pub_dir)
+                    || p == cfg_file
+                    || p == pkg_file
+            };
+            let rebundle = snap.iter().any(|(k, v)| needs_bundle(k) && settled.get(k) != Some(v))
+                || settled.iter().any(|(k, v)| needs_bundle(k) && snap.get(k) != Some(v));
+            snap = settled;
             println!("[sverust] Change detected — rebuilding and restarting...");
             stop_child(&mut child);
             announced_exit = false;
-            match build_and_spawn_dev(root, &bin_name, &opts.server_args) {
+            match build_and_spawn_dev(root, &bin_name, &opts.server_args, rebundle) {
                 Ok(c) => child = Some(c),
                 Err(err) => {
                     eprintln!("[sverust] Rebuild failed: {err}");
@@ -1153,6 +1175,7 @@ Desktop Mode (--desktop; zero open network ports, build natively per OS):
   --height <PX>          Initial window height in logical pixels (default: 720)
   --no-tray              Disable system tray icon & minimize-to-tray
   --disable-gpu          Launch WebView2 with GPU acceleration disabled by default
+  --single-instance      Allow only one running copy (OS lock file, zero ports)
   --keep-external-links  Keep external / target="_blank" links inside the window
 
 Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner):
@@ -1160,12 +1183,14 @@ Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner
   --package <ID>         Android application ID (default: com.sverust.<name>)
   --version-name <VER>   Manifest versionName (default: 1.0.0)
   --version-code <N>     Manifest versionCode integer >= 1 (default: 1)
+  --orientation <MODE>   portrait, landscape, or sensor (default: sensor)
   --fullscreen           Immersive fullscreen mode (DEFAULT: enabled)
   --no-fullscreen        Keep Android status & navigation bars visible
   --cleartext            Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
+  --allow-media          Opt-in mic/camera permissions & WebRTC prompt forwarding
   --keep-external-links  Keep off-origin links inside the app WebView
   --keystore <PATH>      Custom signing keystore (default: persistent debug keystore)
-  --ks-pass <PASS>       Keystore password (required with --keystore)
+  --ks-pass <PASS>       Keystore password (or set SVERUST_KS_PASS env var)
   --ks-alias <ALIAS>     Key alias in keystore (default: key0)
 
 Examples:
