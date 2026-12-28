@@ -11,6 +11,7 @@ lcov.info
 
 # Sverust generated outputs
 /dist/
+/site/dist/
 /examples/*/dist/
 /spikes/*/dist/
 /tests/**/dist/
