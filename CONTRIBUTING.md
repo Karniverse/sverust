@@ -23,6 +23,9 @@ cargo doc -p sverust --features "desktop,compression" --no-deps
 
 # Rebuild the Cloudflare Pages docs site locally
 node site/build.mjs
+
+# Run end-to-end pack regression checks (HTTP, Desktop, Android APK)
+powershell -ExecutionPolicy Bypass -File scripts/smoke-pack.ps1
 ```
 
 ## Updating Docs & CLI Help

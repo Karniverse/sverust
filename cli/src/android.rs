@@ -30,6 +30,7 @@ pub struct AndroidPackConfig<'a> {
     pub pull_to_refresh: bool,
     pub inject_script: Option<&'a str>,
     pub custom_icon: Option<&'a Path>,
+    pub adaptive_icon: bool,
     pub keystore: Option<&'a Path>,
     pub ks_pass: Option<&'a str>,
     pub ks_alias: Option<&'a str>,
@@ -1068,7 +1069,12 @@ pub fn build_apk(cfg: &AndroidPackConfig<'_>, out_dir: Option<&Path>) -> Result<
     }
 
     // 1. Icons, manifest, strings, Java source, and web assets
-    icon::write_android_icon_assets(&res_dir, cfg.custom_icon, cfg.bg_color.unwrap_or("#181A20"))?;
+    icon::write_android_icon_assets(
+        &res_dir,
+        cfg.custom_icon,
+        cfg.bg_color.unwrap_or("#181A20"),
+        cfg.adaptive_icon,
+    )?;
     let manifest_path = work_dir.join("AndroidManifest.xml");
     std::fs::write(&manifest_path, render_manifest(cfg, sdk.target_api))
         .map_err(|e| format!("failed to write AndroidManifest.xml: {e}"))?;
@@ -1250,6 +1256,7 @@ mod tests {
             pull_to_refresh: false,
             inject_script: None,
             custom_icon: None,
+            adaptive_icon: true,
             keystore: None,
             ks_pass: None,
             ks_alias: None,

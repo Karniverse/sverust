@@ -18,7 +18,8 @@ All notable changes to **Sverust** (`sverust` and `cargo-sverust`) are documente
 - **Core framework (`crates/sverust`):**
   - `App::with_security_headers()` (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
   - `App::with_health_check()` (`GET /healthz` returning `{ ok, build_id, workers }` with `no-store`).
-- **Docs & Examples:** Added `CHANGELOG.md`, `CONTRIBUTING.md`, and `examples/calculator-desktop/` (zero-port offline Rust + Svelte 5 desktop calculator).
+- **Docs & Examples:** Added `docs/sqlite-crud.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `scripts/smoke-pack.ps1`, and `examples/calculator-desktop/` (zero-port offline Rust + Svelte 5 desktop calculator).
+- **Android & Packing fixes:** Added `--no-adaptive-icon` (legacy icons only, `~57 KB` APK), enabled `--icon` in Windows HTTP server mode via `winresource`, fixed `build.rs` target check (`CARGO_CFG_TARGET_OS == "windows"`), and preserved explicit `--name` casing on final copied binaries/APKs.
 
 ## `v0.3.18` – `v0.3.19`
 - Android `DownloadManager` downloads (`setDownloadListener`), opt-in `--allow-media`, `--orientation`, and `SVERUST_KS_PASS` env var.

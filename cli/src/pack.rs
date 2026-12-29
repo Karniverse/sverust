@@ -33,6 +33,7 @@ pub struct PackOptions {
     pub bg_color: Option<String>,
     pub user_agent: Option<String>,
     pub pull_to_refresh: bool,
+    pub no_adaptive_icon: bool,
     pub inject_js: Option<PathBuf>,
     pub inject_css: Option<PathBuf>,
     pub android: bool,
@@ -75,6 +76,7 @@ impl Default for PackOptions {
             bg_color: None,
             user_agent: None,
             pull_to_refresh: false,
+            no_adaptive_icon: false,
             inject_js: None,
             inject_css: None,
             android: false,
@@ -125,6 +127,9 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--pull-to-refresh" {
             opts.pull_to_refresh = true;
+            i += 1;
+        } else if arg == "--no-adaptive-icon" {
+            opts.no_adaptive_icon = true;
             i += 1;
         } else if arg == "--bg-color" {
             let val = args
@@ -428,7 +433,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --android, --allow-media, --orientation, --pull-to-refresh, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --android, --allow-media, --orientation, --pull-to-refresh, --no-adaptive-icon, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -679,7 +684,29 @@ pub fn infer_spa_mode(files: &[PackedFile], explicit: Option<bool>) -> bool {
     has_index && !has_404
 }
 
-pub fn render_wrapper_cargo_toml(bin_name: &str) -> String {
+pub fn sanitize_output_stem(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+            out.push(ch);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let clean = out.trim_matches(|c| c == '-' || c == '.');
+    if clean.is_empty() {
+        "sverust-app".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+pub fn render_wrapper_cargo_toml(bin_name: &str, with_icon: bool) -> String {
+    let build_dep = if with_icon {
+        "\n[target.'cfg(windows)'.build-dependencies]\nwinresource = \"0.1\"\n"
+    } else {
+        ""
+    };
     format!(
         r#"[workspace]
 
@@ -692,7 +719,7 @@ publish = false
 [dependencies]
 axum = "0.8"
 tokio = {{ version = "1", features = ["rt-multi-thread", "net", "signal"] }}
-
+{build_dep}
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -972,6 +999,7 @@ pub fn write_wrapper_crate(
     spa_fallback: bool,
     default_host: &str,
     default_port: u16,
+    custom_icon: Option<&Path>,
 ) -> Result<(), String> {
     // Ensure sorted by url_path so binary_search_by_key works.
     let mut sorted = files.to_vec();
@@ -980,8 +1008,22 @@ pub fn write_wrapper_crate(
     let src_dir = crate_dir.join("src");
     std::fs::create_dir_all(&src_dir)
         .map_err(|e| format!("failed to create `{}`: {e}", src_dir.display()))?;
-    std::fs::write(crate_dir.join("Cargo.toml"), render_wrapper_cargo_toml(bin_name))
-        .map_err(|e| format!("failed to write wrapper Cargo.toml: {e}"))?;
+    let with_icon = custom_icon.is_some();
+    if let Some(icon_path) = custom_icon {
+        icon::write_desktop_icon_assets(crate_dir, Some(icon_path))?;
+        std::fs::write(crate_dir.join("build.rs"), render_desktop_build_rs())
+            .map_err(|e| format!("failed to write wrapper build.rs: {e}"))?;
+    } else {
+        let old_build = crate_dir.join("build.rs");
+        if old_build.is_file() {
+            let _ = std::fs::remove_file(old_build);
+        }
+    }
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        render_wrapper_cargo_toml(bin_name, with_icon),
+    )
+    .map_err(|e| format!("failed to write wrapper Cargo.toml: {e}"))?;
     std::fs::write(
         src_dir.join("main.rs"),
         render_wrapper_main_rs(bin_name, &sorted, spa_fallback, default_host, default_port),
@@ -1082,7 +1124,7 @@ fn render_desktop_build_rs() -> &'static str {
     r#"fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.compile().expect("failed to embed Windows icon resource");
@@ -2182,11 +2224,23 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             pull_to_refresh: opts.pull_to_refresh,
             inject_script: inject_script.as_deref(),
             custom_icon: custom_icon_resolved.as_deref(),
+            adaptive_icon: !opts.no_adaptive_icon,
             keystore: opts.keystore.as_deref(),
             ks_pass: opts.ks_pass.as_deref(),
             ks_alias: opts.ks_alias.as_deref(),
         };
         let final_apk = android::build_apk(&apk_cfg, out_dir.as_deref())?;
+        let final_apk = if let (Some(dir), Some(raw_name)) = (out_dir.as_deref(), opts.name.as_deref()) {
+            let desired = dir.join(format!("{}.apk", sanitize_output_stem(raw_name)));
+            if desired != final_apk {
+                let _ = std::fs::rename(&final_apk, &desired);
+                desired
+            } else {
+                final_apk
+            }
+        } else {
+            final_apk
+        };
         println!("[sverust] Pack complete for `{bin_name}` (zero-Gradle Android APK, no modifications made to source).");
         crate::print_final_binary(&final_apk);
         return Ok(());
@@ -2251,6 +2305,7 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             spa_fallback,
             &opts.default_host,
             opts.default_port,
+            custom_icon_resolved.as_deref(),
         )?;
     }
 
@@ -2302,7 +2357,16 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
         };
         std::fs::create_dir_all(&resolved_out)
             .map_err(|e| format!("failed to create `--out` directory `{}`: {e}", resolved_out.display()))?;
-        let dest = resolved_out.join(built_bin.file_name().unwrap());
+        let file_name = if let Some(raw_name) = opts.name.as_deref() {
+            let stem = sanitize_output_stem(raw_name);
+            match built_bin.extension().and_then(|e| e.to_str()) {
+                Some(ext) if !ext.is_empty() => format!("{stem}.{ext}"),
+                _ => stem,
+            }
+        } else {
+            built_bin.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        let dest = resolved_out.join(file_name);
         std::fs::copy(&built_bin, &dest).map_err(|e| {
             format!(
                 "failed to copy binary from `{}` to `{}`: {e}",
@@ -2376,6 +2440,8 @@ mod tests {
         assert_eq!(sanitize_crate_name("@acme/My_Cool Site!"), "my-cool-site");
         assert_eq!(sanitize_crate_name("123app"), "app-123app");
         assert_eq!(sanitize_crate_name("___"), "packed-app");
+        assert_eq!(sanitize_output_stem("AiKart"), "AiKart");
+        assert_eq!(sanitize_output_stem("My App/1"), "My-App-1");
     }
 
     #[test]

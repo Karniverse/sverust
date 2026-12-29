@@ -1194,6 +1194,7 @@ Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner
   --cleartext            Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
   --allow-media          Opt-in mic/camera permissions & WebRTC prompt forwarding
   --pull-to-refresh      Opt-in swipe-down reload gesture (pure Java, 0 bytes if off)
+  --no-adaptive-icon     Legacy icons only (~57 KB APK instead of ~121 KB)
   --keep-external-links  Keep off-origin links inside the app WebView
   --keystore <PATH>      Custom signing keystore (default: persistent debug keystore)
   --ks-pass <PASS>       Keystore password (or set SVERUST_KS_PASS env var)

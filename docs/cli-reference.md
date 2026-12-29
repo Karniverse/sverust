@@ -120,6 +120,7 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--cleartext` | off (auto-ON for `http://` URLs) | Allow plain `http://` / `ws://` LAN connections (e.g., AriaNg → Orange Pi) |
 | `--allow-media` | off (0 extra perms/bytes) | Opt-in mic/camera permissions & WebRTC prompt forwarding (e.g., voice chat) |
 | `--pull-to-refresh` | off (0 bytes) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
+| `--no-adaptive-icon` | adaptive ON | Legacy launcher icons only (`~57 KB` APK instead of `~121 KB`) |
 | `--keep-external-links` | off | **Keep off-origin links inside the app WebView** instead of launching Android's browser |
 | `--keystore <PATH>` | auto debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
 | `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var instead) |

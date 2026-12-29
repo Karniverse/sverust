@@ -11,6 +11,7 @@
 [![sverust on crates.io](https://img.shields.io/crates/v/sverust?label=sverust&style=flat&logo=rust)](https://crates.io/crates/sverust)
 [![cargo-sverust on crates.io](https://img.shields.io/crates/v/cargo-sverust?label=cargo-sverust&style=flat&logo=rust)](https://crates.io/crates/cargo-sverust)
 [![docs.rs](https://img.shields.io/docsrs/sverust?style=flat&logo=docsdotrs)](https://docs.rs/sverust)
+[![CI](https://img.shields.io/github/actions/workflow/status/Karniverse/sverust/ci.yml?branch=main&label=CI&style=flat&logo=githubactions&logoColor=white)](https://github.com/Karniverse/sverust/actions/workflows/ci.yml)
 [![crates.io downloads](https://img.shields.io/crates/d/sverust?label=downloads&style=flat)](https://crates.io/crates/sverust)
 [![Svelte 5](https://img.shields.io/badge/UI-Svelte%205-FF3E00?style=flat&logo=svelte&logoColor=white)](https://svelte.dev)
 [![Rust edition 2024](https://img.shields.io/badge/Rust-edition%202024-DEA584?style=flat&logo=rust&logoColor=white)](https://www.rust-lang.org)
@@ -145,6 +146,7 @@ app.serve_desktop_with(sverust::DesktopOptions::new("My App").size(1200.0, 800.0
 - [Static HTML & Configuration](docs/static-html-and-config.md) — `.sverust.config`, `static_paths`, `prerender()`, `with_static_dir()`, `schema_version()`, `retain_assets()`
 - [Deployment & Cross-Compilation](docs/deployment.md) — single-binary release, `cargo sverust pack`, `x86_64`/`aarch64` `musl`, `zig`, `[profile.release]` tuning, `systemd`
 - [CLI Flags Reference](docs/cli-reference.md) — every `cargo sverust` subcommand, flag, default, runtime flag, and `<command> --help`
+- [SQLite & Form CRUD Recipe](docs/sqlite-crud.md) — full-stack `rusqlite`, `App::extension`, HTML forms, and `page.rs` loaders
 - [API Reference](docs/api-reference.md) — `App`, `Page`, `Metadata`, `Revalidator`, `DesktopOptions`, `Site`, `render()`, macros
 
 ## Workspace Layout

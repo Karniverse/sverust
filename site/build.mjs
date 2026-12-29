@@ -87,6 +87,15 @@ const DOC_PAGES = [
     source: path.join(ROOT, "docs", "api-reference.md"),
   },
   {
+    slug: "sqlite-crud",
+    out: "docs/sqlite-crud.html",
+    url: "/docs/sqlite-crud.html",
+    title: "SQLite & Form CRUD",
+    group: "Guides",
+    desc: "Full-stack rusqlite, App::extension, Post-Redirect-Get forms, and page.rs.",
+    source: path.join(ROOT, "docs", "sqlite-crud.md"),
+  },
+  {
     slug: "cli-crate",
     out: "docs/cargo-sverust.html",
     url: "/docs/cargo-sverust.html",
@@ -141,6 +150,7 @@ function rewriteHref(rawHref, page) {
     "deployment.md": "/docs/deployment.html",
     "cli-reference.md": "/docs/cli-reference.html",
     "api-reference.md": "/docs/api-reference.html",
+    "sqlite-crud.md": "/docs/sqlite-crud.html",
     "BRAND.md": "/docs/brand.html",
   };
   if (routeMap[clean]) return routeMap[clean] + hash;
