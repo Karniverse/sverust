@@ -19,6 +19,7 @@ pub struct PackOptions {
     pub default_host: String,
     pub default_port: u16,
     pub desktop: bool,
+    pub desktop_fullscreen: bool,
     pub title: Option<String>,
     pub width: f64,
     pub height: f64,
@@ -27,6 +28,11 @@ pub struct PackOptions {
     pub disable_gpu: bool,
     pub keep_external_links: bool,
     pub single_instance: bool,
+    pub start_hidden: bool,
+    pub always_on_top: bool,
+    pub bg_color: Option<String>,
+    pub user_agent: Option<String>,
+    pub pull_to_refresh: bool,
     pub inject_js: Option<PathBuf>,
     pub inject_css: Option<PathBuf>,
     pub android: bool,
@@ -55,6 +61,7 @@ impl Default for PackOptions {
             default_host: "127.0.0.1".to_string(),
             default_port: 3100,
             desktop: false,
+            desktop_fullscreen: false,
             title: None,
             width: 1024.0,
             height: 720.0,
@@ -63,6 +70,11 @@ impl Default for PackOptions {
             disable_gpu: false,
             keep_external_links: false,
             single_instance: false,
+            start_hidden: false,
+            always_on_top: false,
+            bg_color: None,
+            user_agent: None,
+            pull_to_refresh: false,
             inject_js: None,
             inject_css: None,
             android: false,
@@ -104,6 +116,39 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--single-instance" {
             opts.single_instance = true;
+            i += 1;
+        } else if arg == "--start-hidden" {
+            opts.start_hidden = true;
+            i += 1;
+        } else if arg == "--always-on-top" {
+            opts.always_on_top = true;
+            i += 1;
+        } else if arg == "--pull-to-refresh" {
+            opts.pull_to_refresh = true;
+            i += 1;
+        } else if arg == "--bg-color" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--bg-color`".to_string())?;
+            opts.bg_color = Some(normalize_hex_color(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--bg-color=") {
+            opts.bg_color = Some(normalize_hex_color(val)?);
+            i += 1;
+        } else if arg == "--user-agent" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--user-agent`".to_string())?;
+            if val.is_empty() {
+                return Err("`--user-agent` cannot be empty".into());
+            }
+            opts.user_agent = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--user-agent=") {
+            if val.is_empty() {
+                return Err("`--user-agent` cannot be empty".into());
+            }
+            opts.user_agent = Some(val.to_string());
             i += 1;
         } else if arg == "--allow-media" {
             opts.allow_media = true;
@@ -158,9 +203,11 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg == "--fullscreen" {
             opts.fullscreen = true;
+            opts.desktop_fullscreen = true;
             i += 1;
         } else if arg == "--no-fullscreen" {
             opts.fullscreen = false;
+            opts.desktop_fullscreen = false;
             i += 1;
         } else if arg == "--cleartext" {
             opts.cleartext = true;
@@ -381,7 +428,7 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --inject-js, --inject-css, --android, --allow-media, --orientation, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --android, --allow-media, --orientation, --pull-to-refresh, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -1056,6 +1103,11 @@ pub fn render_desktop_main_rs(
     disable_gpu: bool,
     open_external_links: bool,
     single_instance: bool,
+    start_hidden: bool,
+    desktop_fullscreen: bool,
+    always_on_top: bool,
+    bg_color: Option<(u8, u8, u8)>,
+    user_agent: Option<&str>,
     has_inject_script: bool,
 ) -> String {
     let icon_sz = icon::RUNTIME_ICON_SIZE;
@@ -1223,6 +1275,20 @@ fn desktop_origin() -> &'static str {{
         None => "sverust.localhost".to_string(),
     };
 
+    let bg_snippet = match bg_color {
+        Some((r, g, b)) => format!("    wv_builder = wv_builder.with_background_color(({r}, {g}, {b}, 255));\n"),
+        None => String::new(),
+    };
+    let ua_snippet = match user_agent {
+        Some(ua) => format!("    wv_builder = wv_builder.with_user_agent({ua:?});\n"),
+        None => String::new(),
+    };
+    let win_extra = format!(
+        "{}{}{}",
+        if start_hidden { "        wb = wb.with_visible(false);\n" } else { "" },
+        if desktop_fullscreen { "        wb = wb.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));\n" } else { "" },
+        if always_on_top { "        wb = wb.with_always_on_top(true);\n" } else { "" },
+    );
     let inject_snippet = if has_inject_script {
         "    wv_builder = wv_builder.with_initialization_script(include_str!(\"../assets/sverust-inject.js\"));\n"
     } else {
@@ -1291,6 +1357,7 @@ struct WindowState {{
     height: f64,
     x: Option<i32>,
     y: Option<i32>,
+    maximized: bool,
 }}
 
 fn window_state_path() -> Option<std::path::PathBuf> {{
@@ -1312,6 +1379,7 @@ fn load_window_state() -> Option<WindowState> {{
     let mut height = None;
     let mut x = None;
     let mut y = None;
+    let mut maximized = false;
     for part in raw.trim().trim_matches(|c| c == '{{' || c == '}}').split(',') {{
         let mut kv = part.splitn(2, ':');
         let k = kv.next()?.trim().trim_matches('"');
@@ -1321,6 +1389,7 @@ fn load_window_state() -> Option<WindowState> {{
             "height" => height = v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 150.0 && *n <= 10000.0),
             "x" => x = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
             "y" => y = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            "maximized" => maximized = v == "true",
             _ => {{}}
         }}
     }}
@@ -1329,16 +1398,34 @@ fn load_window_state() -> Option<WindowState> {{
         height: height?,
         x,
         y,
+        maximized,
     }})
 }}
 
 fn save_window_state(window: &Window) {{
-    if window.is_minimized() || window.is_maximized() {{
+    if window.is_minimized() {{
         return;
     }}
     let Some(path) = window_state_path() else {{ return; }};
     if let Some(parent) = path.parent() {{
         let _ = std::fs::create_dir_all(parent);
+    }}
+    let max = window.is_maximized();
+    if max {{
+        let prev = load_window_state();
+        let (w, h, px, py) = match prev {{
+            Some(s) => (s.width, s.height, s.x, s.y),
+            None => (WINDOW_WIDTH, WINDOW_HEIGHT, None, None),
+        }};
+        let json = match (px, py) {{
+            (Some(x), Some(y)) => format!(
+                "{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"x\":{{}},\"y\":{{}},\"maximized\":true}}}}",
+                w, h, x, y
+            ),
+            _ => format!("{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"maximized\":true}}}}", w, h),
+        }};
+        let _ = std::fs::write(path, json);
+        return;
     }}
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);
@@ -1348,10 +1435,10 @@ fn save_window_state(window: &Window) {{
     let pos = window.outer_position().ok();
     let json = match pos {{
         Some(p) => format!(
-            "{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"x\":{{}},\"y\":{{}}}}}}",
+            "{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"x\":{{}},\"y\":{{}},\"maximized\":false}}}}",
             size.width, size.height, p.x, p.y
         ),
-        None => format!("{{{{\"width\":{{:.0}},\"height\":{{:.0}}}}}}", size.width, size.height),
+        None => format!("{{{{\"width\":{{:.0}},\"height\":{{:.0}},\"maximized\":false}}}}", size.width, size.height),
     }};
     let _ = std::fs::write(path, json);
 }}
@@ -1508,7 +1595,7 @@ fn build_webview(
         }}
         wv_builder = wv_builder.with_additional_browser_args(args);
     }}
-{inject_snippet}{nav_snippet}
+{bg_snippet}{ua_snippet}{inject_snippet}{nav_snippet}
     wv_builder = wv_builder.with_download_started_handler(|_url, dest| {{
         if let Some(dir) = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
@@ -1584,7 +1671,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         if let (Some(x), Some(y)) = (s.x, s.y) {{
             wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
         }}
+        if s.maximized {{
+            wb = wb.with_maximized(true);
+        }}
     }}
+{win_extra}
     let window = wb.build(&event_loop)?;
 
     let tray_menu = Menu::new();
@@ -1739,7 +1830,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         if let (Some(x), Some(y)) = (s.x, s.y) {{
             wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
         }}
+        if s.maximized {{
+            wb = wb.with_maximized(true);
+        }}
     }}
+{win_extra}
     let window = wb.build(&event_loop)?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
@@ -1828,6 +1923,11 @@ pub fn write_desktop_wrapper_crate(
     disable_gpu: bool,
     open_external_links: bool,
     single_instance: bool,
+    start_hidden: bool,
+    desktop_fullscreen: bool,
+    always_on_top: bool,
+    bg_color: Option<(u8, u8, u8)>,
+    user_agent: Option<&str>,
     inject_script: Option<&str>,
 ) -> Result<(), String> {
     let mut sorted = files.to_vec();
@@ -1865,6 +1965,11 @@ pub fn write_desktop_wrapper_crate(
             disable_gpu,
             open_external_links,
             single_instance,
+            start_hidden,
+            desktop_fullscreen,
+            always_on_top,
+            bg_color,
+            user_agent,
             inject_script.is_some(),
         ),
     )
@@ -1894,6 +1999,25 @@ fn build_injection_script(inject_css: Option<&str>, inject_js: Option<&str>) -> 
     Ok(Some(out))
 }
 
+fn normalize_hex_color(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(format!("#{}", trimmed.to_ascii_uppercase()))
+    } else {
+        Err(format!(
+            "invalid `--bg-color` value `{raw}` (expected `#RRGGBB`, e.g. `#0e1015`)"
+        ))
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let h = hex.trim_start_matches('#');
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(255);
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(255);
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(255);
+    (r, g, b)
+}
+
 fn read_optional_utf8(cwd: &Path, path: Option<&Path>, flag: &str) -> Result<Option<String>, String> {
     let Some(p) = path else { return Ok(None); };
     let resolved = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
@@ -1914,6 +2038,12 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
     }
     if !opts.desktop && !opts.android && (opts.inject_js.is_some() || opts.inject_css.is_some()) {
         return Err("`--inject-js` and `--inject-css` require `--desktop` or `--android`".into());
+    }
+    if opts.desktop && opts.start_hidden && opts.no_tray {
+        return Err("`--start-hidden` requires the system tray (remove `--no-tray`)".into());
+    }
+    if opts.android && opts.start_hidden {
+        return Err("`--start-hidden` applies only to `--desktop`".into());
     }
 
     if opts.desktop
@@ -2047,6 +2177,9 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             open_external_links: !opts.keep_external_links,
             allow_media: opts.allow_media,
             orientation: opts.orientation.as_deref(),
+            bg_color: opts.bg_color.as_deref(),
+            user_agent: opts.user_agent.as_deref(),
+            pull_to_refresh: opts.pull_to_refresh,
             inject_script: inject_script.as_deref(),
             custom_icon: custom_icon_resolved.as_deref(),
             keystore: opts.keystore.as_deref(),
@@ -2103,6 +2236,11 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             opts.disable_gpu,
             !opts.keep_external_links,
             opts.single_instance,
+            opts.start_hidden,
+            opts.desktop_fullscreen,
+            opts.always_on_top,
+            opts.bg_color.as_deref().map(parse_hex_rgb),
+            opts.user_agent.as_deref(),
             inject_script.as_deref(),
         )?;
     } else {

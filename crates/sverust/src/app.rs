@@ -191,6 +191,8 @@ pub struct App {
     extra_sitemap_paths: Vec<String>,
     robots_txt: Option<String>,
     robots_allow_all: bool,
+    security_headers: bool,
+    health_check: bool,
     revalidator: Revalidator,
 }
 
@@ -233,6 +235,8 @@ impl App {
             extra_sitemap_paths: Vec::new(),
             robots_txt: None,
             robots_allow_all: false,
+            security_headers: false,
+            health_check: false,
             revalidator: Revalidator::new(256),
         }
     }
@@ -267,6 +271,19 @@ impl App {
     pub fn robots_allow_all(mut self) -> Self {
         self.robots_allow_all = true;
         self.robots_txt = None;
+        self
+    }
+
+    /// Add baseline security response headers (`nosniff`, `X-Frame-Options`, `Referrer-Policy`,
+    /// `Permissions-Policy`) without overriding headers already set by a route.
+    pub fn with_security_headers(mut self) -> Self {
+        self.security_headers = true;
+        self
+    }
+
+    /// Serve `GET /healthz` returning `{"ok":true,"build_id":"...","workers":N}` with `no-store`.
+    pub fn with_health_check(mut self) -> Self {
+        self.health_check = true;
         self
     }
 
@@ -561,7 +578,7 @@ impl App {
         let site = Site {
             inner: Arc::new(SiteInner {
                 assets: self.assets,
-                build_id,
+                build_id: build_id.clone(),
                 public_url,
                 default_locale: self.default_locale,
                 supported_locales: self.supported_locales,
@@ -821,8 +838,54 @@ impl App {
         ));
 
         // 9. User extensions and middleware layers (apply to pages, APIs, static hits, public files, and 404s)
+        if self.health_check {
+            let health_json = format!(
+                "{{\"ok\":true,\"build_id\":{},\"workers\":{}}}",
+                serde_json::to_string(&build_id).unwrap_or_else(|_| "\"\"".to_string()),
+                self.boa_workers
+            );
+            router = router.route(
+                "/healthz",
+                axum::routing::get(move || {
+                    let body = health_json.clone();
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "application/json; charset=utf-8")
+                            .header(CACHE_CONTROL, "no-store")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            );
+        }
+
         for apply in self.router_layers {
             router = apply(router);
+        }
+
+        if self.security_headers {
+            router = router.layer(axum::middleware::from_fn(
+                |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    let mut resp = next.run(req).await;
+                    let headers = resp.headers_mut();
+                    headers
+                        .entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+                    headers
+                        .entry(axum::http::header::X_FRAME_OPTIONS)
+                        .or_insert_with(|| HeaderValue::from_static("DENY"));
+                    headers
+                        .entry(axum::http::header::REFERRER_POLICY)
+                        .or_insert_with(|| HeaderValue::from_static("strict-origin-when-cross-origin"));
+                    headers
+                        .entry(axum::http::header::HeaderName::from_static("permissions-policy"))
+                        .or_insert_with(|| {
+                            HeaderValue::from_static("camera=(), microphone=(), geolocation=()")
+                        });
+                    resp
+                },
+            ));
         }
 
         // 10. Optional response compression (`features = ["compression"]`), keeping SSE uncompressed.

@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to **Sverust** (`sverust` and `cargo-sverust`) are documented in this file.
+
+## Unreleased (`v0.3.20`)
+
+### Added
+- **Android (`pack --android`):**
+  - `--bg-color <HEX>` sets initial WebView/window background (and status/nav bar colors when not fullscreen) to eliminate white launch flash on dark apps.
+  - Adaptive Android 8+ launcher icons (`mipmap-anydpi-v26/ic_launcher.xml`, safe-zone foreground PNGs, `values/colors.xml`) alongside legacy `mipmap-*/ic_launcher.png`.
+  - `--user-agent <UA>` override (shared with `--desktop`).
+  - Opt-in `--pull-to-refresh` (pure-Java swipe-down reload, 0 bytes when omitted).
+- **Desktop (`pack --desktop` & `sverust` `features = ["desktop"]`):**
+  - `--bg-color <HEX>` / `.background_color(r, g, b)` to eliminate first-paint white flash.
+  - `--start-hidden`, `--fullscreen` (borderless), and `--always-on-top` window flags + `DesktopOptions` builders.
+  - `--user-agent <UA>` / `.user_agent(...)`.
+  - Maximized state persistence in `window-state.json`.
+- **Core framework (`crates/sverust`):**
+  - `App::with_security_headers()` (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+  - `App::with_health_check()` (`GET /healthz` returning `{ ok, build_id, workers }` with `no-store`).
+- **Docs & Examples:** Added `CHANGELOG.md`, `CONTRIBUTING.md`, and `examples/calculator-desktop/` (zero-port offline Rust + Svelte 5 desktop calculator).
+
+## `v0.3.18` – `v0.3.19`
+- Android `DownloadManager` downloads (`setDownloadListener`), opt-in `--allow-media`, `--orientation`, and `SVERUST_KS_PASS` env var.
+- Desktop `--single-instance` (stdlib `File::try_lock()`, zero open ports) and `Downloads` folder saving.
+- Faster `cargo sverust dev` rebuilds (Rust-only edits skip JS/CSS bundling).
+- Updated `1280×640` GitHub social preview and Cloudflare Pages Open Graph card.
+
+## `v0.3.14` – `v0.3.17`
+- Official **Crate S-Core** (`D1`) brand kit under `assets/brand/` and updated pure-Rust fallback icon in `cli/src/icon.rs`.
+- Zero-dependency Cloudflare Pages landing + full docs site under `site/`.
+- Fixed Android WebView soft-keyboard resize (`MarginLayoutParams` + `setDecorFitsSystemWindows(false)` + OEM `OnGlobalLayoutListener` fallback), `WebChromeClient.onShowFileChooser` single/multi file picker, and `--inject-js` / `--inject-css` (0 bytes when omitted).
+
+## `v0.3.11` – `v0.3.13`
+- Zero-Gradle `cargo sverust pack --android` (`aapt2` → `javac` → `d8` → `jar uf` → `zipalign` → `apksigner`, POSIX `/` asset paths fix).
+- Desktop `window-state.json` persistence and external-link OS browser handoff (`--keep-external-links` opts out).
+- Optional `features = ["compression"]` (`gzip` + `brotli`, skips SSE), `/sitemap.xml` + `/robots.txt` helpers, `doctor --check-updates`.
+- Per-subcommand `cargo sverust <command> --help`, `docs/cli-reference.md`, and full Prerequisites matrix across docs and crate `//!` docs.
+
+## `v0.3.0` – `v0.3.10`
+- `cargo sverust pack` (static folders, single self-contained `.html`, `http(s)://` URLs, `--desktop` icon/tray/`--disable-gpu`, WebView2 `ProcessFailed` recovery, low-RAM tray mode).
+- Optional `features = ["desktop"]` (`wry` + `tao`, zero open network ports) and `cargo sverust new --desktop`.
+- Route-level JS code splitting (100% single binary), embedded `public/` assets, `App::extension`/`layer`, and auto `cargo-zigbuild` detection.
+
+## `v0.1.0` – `v0.2.x`
+- Initial `sverust` + `cargo-sverust` release: Rust + Axum 0.8 + reused-context pure-Rust Boa worker pool, idle worker retirement, Tokio cap `1..=4`, `x86_64`/`aarch64` `musl` cross-compiles, interactive `npm`/`bun`/`pnpm`/`yarn` PM support, full & `--minimal` starters, and documentation guides.

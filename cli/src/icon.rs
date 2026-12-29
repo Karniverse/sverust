@@ -226,28 +226,64 @@ pub fn write_desktop_icon_assets(crate_dir: &Path, custom_icon: Option<&Path>) -
     Ok(())
 }
 
-/// Write Android launcher PNGs (`mipmap-mdpi`..`mipmap-xxxhdpi`) into `<res_dir>`.
-pub fn write_android_icon_assets(res_dir: &Path, custom_icon: Option<&Path>) -> Result<(), String> {
+/// Write Android legacy (`mipmap-mdpi`..`mipmap-xxxhdpi`) and adaptive API 26+ launcher icons
+/// (`mipmap-anydpi-v26/ic_launcher.xml` + `drawable-*/ic_launcher_foreground.png` + `values/colors.xml`).
+pub fn write_android_icon_assets(
+    res_dir: &Path,
+    custom_icon: Option<&Path>,
+    adaptive_bg_hex: &str,
+) -> Result<(), String> {
     let base = match custom_icon {
         Some(p) => load_custom_icon(p)?,
         None => default_icon_256(),
     };
     let densities = [
-        ("mipmap-mdpi", 48u32),
-        ("mipmap-hdpi", 72u32),
-        ("mipmap-xhdpi", 96u32),
-        ("mipmap-xxhdpi", 144u32),
-        ("mipmap-xxxhdpi", 192u32),
+        ("mdpi", 48u32, 108u32),
+        ("hdpi", 72u32, 162u32),
+        ("xhdpi", 96u32, 216u32),
+        ("xxhdpi", 144u32, 324u32),
+        ("xxxhdpi", 192u32, 432u32),
     ];
-    for (folder, sz) in densities {
-        let dir = res_dir.join(folder);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create `{}`: {e}", dir.display()))?;
-        let resized = imageops::resize(&base, sz, sz, FilterType::Lanczos3);
-        let bytes = encode_png(&resized)?;
-        std::fs::write(dir.join("ic_launcher.png"), bytes)
-            .map_err(|e| format!("failed to write `{}/ic_launcher.png`: {e}", dir.display()))?;
+    for (density, legacy_sz, fg_sz) in densities {
+        let mip_dir = res_dir.join(format!("mipmap-{density}"));
+        std::fs::create_dir_all(&mip_dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", mip_dir.display()))?;
+        let resized = imageops::resize(&base, legacy_sz, legacy_sz, FilterType::Lanczos3);
+        std::fs::write(mip_dir.join("ic_launcher.png"), encode_png(&resized)?)
+            .map_err(|e| format!("failed to write `mipmap-{density}/ic_launcher.png`: {e}"))?;
+
+        // Adaptive foreground: keep artwork inside Android's 66/108dp safe zone (~62%).
+        let draw_dir = res_dir.join(format!("drawable-{density}"));
+        std::fs::create_dir_all(&draw_dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", draw_dir.display()))?;
+        let inner_sz = ((fg_sz as f32) * 0.62).round().max(1.0) as u32;
+        let inner = imageops::resize(&base, inner_sz, inner_sz, FilterType::Lanczos3);
+        let mut fg_canvas = RgbaImage::from_pixel(fg_sz, fg_sz, Rgba([0, 0, 0, 0]));
+        let offset = ((fg_sz - inner_sz) / 2) as i64;
+        imageops::overlay(&mut fg_canvas, &inner, offset, offset);
+        std::fs::write(draw_dir.join("ic_launcher_foreground.png"), encode_png(&fg_canvas)?)
+            .map_err(|e| format!("failed to write `drawable-{density}/ic_launcher_foreground.png`: {e}"))?;
     }
+
+    let anydpi_dir = res_dir.join("mipmap-anydpi-v26");
+    std::fs::create_dir_all(&anydpi_dir)
+        .map_err(|e| format!("failed to create `{}`: {e}", anydpi_dir.display()))?;
+    std::fs::write(
+        anydpi_dir.join("ic_launcher.xml"),
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <background android:drawable=\"@color/ic_launcher_background\" />\n    <foreground android:drawable=\"@drawable/ic_launcher_foreground\" />\n</adaptive-icon>\n",
+    )
+    .map_err(|e| format!("failed to write adaptive ic_launcher.xml: {e}"))?;
+
+    let values_dir = res_dir.join("values");
+    std::fs::create_dir_all(&values_dir)
+        .map_err(|e| format!("failed to create `{}`: {e}", values_dir.display()))?;
+    std::fs::write(
+        values_dir.join("colors.xml"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">{adaptive_bg_hex}</color>\n</resources>\n"
+        ),
+    )
+    .map_err(|e| format!("failed to write colors.xml: {e}"))?;
     Ok(())
 }
 

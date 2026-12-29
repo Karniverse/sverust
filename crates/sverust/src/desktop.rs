@@ -37,6 +37,7 @@ struct WindowState {
     height: f64,
     x: Option<i32>,
     y: Option<i32>,
+    maximized: bool,
 }
 
 fn sanitize_state_id(title: &str) -> String {
@@ -76,6 +77,7 @@ fn parse_window_state(raw: &str) -> Option<WindowState> {
     let mut height = None;
     let mut x = None;
     let mut y = None;
+    let mut maximized = false;
     for part in raw.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
         let mut kv = part.splitn(2, ':');
         let k = kv.next()?.trim().trim_matches('"');
@@ -95,6 +97,7 @@ fn parse_window_state(raw: &str) -> Option<WindowState> {
             }
             "x" => x = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
             "y" => y = v.parse::<i32>().ok().filter(|n| *n >= -10000 && *n <= 10000),
+            "maximized" => maximized = v == "true",
             _ => {}
         }
     }
@@ -103,6 +106,7 @@ fn parse_window_state(raw: &str) -> Option<WindowState> {
         height: height?,
         x,
         y,
+        maximized,
     })
 }
 
@@ -112,7 +116,7 @@ fn load_window_state(title: &str) -> Option<WindowState> {
 }
 
 fn save_window_state(title: &str, window: &Window) {
-    if window.is_minimized() || window.is_maximized() {
+    if window.is_minimized() {
         return;
     }
     let Some(path) = window_state_path(title) else {
@@ -120,6 +124,23 @@ fn save_window_state(title: &str, window: &Window) {
     };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+    }
+    let max = window.is_maximized();
+    if max {
+        let prev = load_window_state(title);
+        let (w, h, px, py) = match prev {
+            Some(s) => (s.width, s.height, s.x, s.y),
+            None => (1024.0, 720.0, None, None),
+        };
+        let json = match (px, py) {
+            (Some(x), Some(y)) => format!(
+                "{{\"width\":{:.0},\"height\":{:.0},\"x\":{},\"y\":{},\"maximized\":true}}",
+                w, h, x, y
+            ),
+            _ => format!("{{\"width\":{:.0},\"height\":{:.0},\"maximized\":true}}", w, h),
+        };
+        let _ = std::fs::write(path, json);
+        return;
     }
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);
@@ -129,10 +150,13 @@ fn save_window_state(title: &str, window: &Window) {
     let pos = window.outer_position().ok();
     let json = match pos {
         Some(p) => format!(
-            "{{\"width\":{:.0},\"height\":{:.0},\"x\":{},\"y\":{}}}",
+            "{{\"width\":{:.0},\"height\":{:.0},\"x\":{},\"y\":{},\"maximized\":false}}",
             size.width, size.height, p.x, p.y
         ),
-        None => format!("{{\"width\":{:.0},\"height\":{:.0}}}", size.width, size.height),
+        None => format!(
+            "{{\"width\":{:.0},\"height\":{:.0},\"maximized\":false}}",
+            size.width, size.height
+        ),
     };
     let _ = std::fs::write(path, json);
 }
@@ -222,6 +246,11 @@ pub struct DesktopOptions {
     pub remember_window: bool,
     pub open_external_links: bool,
     pub single_instance: bool,
+    pub start_hidden: bool,
+    pub fullscreen: bool,
+    pub always_on_top: bool,
+    pub background_color: Option<(u8, u8, u8)>,
+    pub user_agent: Option<String>,
     pub initial_path: String,
 }
 
@@ -246,8 +275,38 @@ impl DesktopOptions {
             remember_window: true,
             open_external_links: true,
             single_instance: false,
+            start_hidden: false,
+            fullscreen: false,
+            always_on_top: false,
+            background_color: None,
+            user_agent: None,
             initial_path: "/".to_string(),
         }
+    }
+
+    pub fn start_hidden(mut self, hidden: bool) -> Self {
+        self.start_hidden = hidden;
+        self
+    }
+
+    pub fn fullscreen(mut self, fullscreen: bool) -> Self {
+        self.fullscreen = fullscreen;
+        self
+    }
+
+    pub fn always_on_top(mut self, on_top: bool) -> Self {
+        self.always_on_top = on_top;
+        self
+    }
+
+    pub fn background_color(mut self, r: u8, g: u8, b: u8) -> Self {
+        self.background_color = Some((r, g, b));
+        self
+    }
+
+    pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
+        self.user_agent = Some(ua.into());
+        self
     }
 
     /// Prevent multiple copies of this desktop app from running at once (zero open ports).
@@ -432,6 +491,8 @@ fn build_desktop_webview(
     devtools: bool,
     disable_gpu: bool,
     open_external_links: bool,
+    background_color: Option<(u8, u8, u8)>,
+    user_agent: Option<&str>,
     proxy: EventLoopProxy<DesktopEvent>,
 ) -> io::Result<WebView> {
     let mut wv_builder = WebViewBuilder::new()
@@ -447,6 +508,12 @@ fn build_desktop_webview(
         )
         .with_url(start_url)
         .with_devtools(devtools);
+    if let Some((r, g, b)) = background_color {
+        wv_builder = wv_builder.with_background_color((r, g, b, 255));
+    }
+    if let Some(ua) = user_agent {
+        wv_builder = wv_builder.with_user_agent(ua);
+    }
     if open_external_links {
         wv_builder = wv_builder
             .with_new_window_req_handler(|url, _features| {
@@ -578,7 +645,13 @@ impl App {
             .with_title(&options.title)
             .with_inner_size(LogicalSize::new(init_w, init_h))
             .with_resizable(options.resizable)
-            .with_maximized(options.maximized);
+            .with_maximized(options.maximized || saved.is_some_and(|s| s.maximized))
+            .with_visible(!options.start_hidden)
+            .with_always_on_top(options.always_on_top);
+        if options.fullscreen {
+            window_builder =
+                window_builder.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
+        }
         if let Some(s) = saved
             && let (Some(x), Some(y)) = (s.x, s.y)
         {
@@ -599,6 +672,8 @@ impl App {
             options.devtools,
             disable_gpu,
             options.open_external_links,
+            options.background_color,
+            options.user_agent.as_deref(),
             proxy.clone(),
         )?);
         let mut recovery = CrashRecovery::new();
@@ -662,6 +737,8 @@ impl App {
                             options.devtools,
                             disable_gpu,
                             options.open_external_links,
+                            options.background_color,
+                            options.user_agent.as_deref(),
                             proxy.clone(),
                         ) {
                             Ok(wv) => webview = Some(wv),

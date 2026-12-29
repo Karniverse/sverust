@@ -34,6 +34,8 @@ App::new(default_locale: &str, assets: Assets) -> App
 - `.shutdown_timeout(Duration)` — Bounded graceful drain timeout (default `30s`).
 - `.with_static_html(StaticHtmlBundle)` / `.with_static_dir(path)` / `.with_public_assets(&[PublicAsset])` / `.with_client_chunks(&[PublicAsset])` / `.static_html_enabled(bool)` / `.static_paths_config(iter)`.
 - `.with_sitemap()` / `.sitemap_paths(iter)` / `.with_robots_txt(content)` / `.robots_allow_all()` — Built-in `/sitemap.xml` (XML-escaped) and `/robots.txt` routes (`Sitemap:` line added automatically when sitemap is enabled).
+- `.with_security_headers()` — Baseline `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy` middleware (leaves existing route headers intact).
+- `.with_health_check()` — Built-in `GET /healthz` returning `{"ok":true,"build_id":"...","workers":N}` with `Cache-Control: no-store`.
 - Feature `compression` (`features = ["compression"]`): opt-in `gzip` + `brotli` response compression via `tower-http` (automatically skips `text/event-stream` SSE).
 - `.extension(value)` — Inject typed shared state (`axum::Extension<T>`) across pages, APIs, and 404s.
 - `.layer(layer)` — Attach any Tower/Axum middleware layer across pages, APIs, static hits, public files, and 404s.
@@ -78,8 +80,9 @@ Off by default so server builds pull zero GUI/WebView dependencies. Uses OS WebV
 - `app.serve_desktop_with(DesktopOptions) -> io::Result<()>` — Customize window:
   - `DesktopOptions::new(title)`
   - `.size(width, height)` / `.min_size(width, height)`
-  - `.resizable(bool)` / `.maximized(bool)` / `.devtools(bool)` / `.disable_gpu(bool)`
-  - `.remember_window(bool)` (default `true`) / `.open_external_links(bool)` (default `true`) / `.single_instance(bool)` (default `false`)
+  - `.resizable(bool)` / `.maximized(bool)` / `.fullscreen(bool)` / `.always_on_top(bool)` / `.start_hidden(bool)` / `.devtools(bool)` / `.disable_gpu(bool)`
+  - `.background_color(r, g, b)` / `.user_agent(ua)`
+  - `.remember_window(bool)` (default `true`; preserves maximized state) / `.open_external_links(bool)` (default `true`) / `.single_instance(bool)` (default `false`)
   - `.initial_path("/dashboard")`
 
 Note: custom-protocol responses are buffered in memory (up to `64 MiB` per response), and `/_sverust/revalidation` returns `204 No Content` so `EventSource` does not hang or reconnect.

@@ -1158,6 +1158,8 @@ General Options:
   --no-spa               Disable SPA fallback (serve 404.html or 404)
   --icon <IMG>           Custom icon (png/jpg/ico/webp/bmp/gif); built-in default otherwise
   --title <TEXT>         Window title (desktop) or launcher app name (Android)
+  --bg-color <HEX>       Initial background color (e.g. #0e1015) to avoid white flash
+  --user-agent <UA>      Override WebView User-Agent string (--desktop & --android)
   --keep-external-links  Open off-origin / target="_blank" links INSIDE the app
                          instead of the OS browser (works for --desktop & --android)
   --inject-js <FILE>     Inject custom JS into pages (--desktop & --android)
@@ -1174,6 +1176,9 @@ Desktop Mode (--desktop; zero open network ports, build natively per OS):
   --width <PX>           Initial window width in logical pixels (default: 1024)
   --height <PX>          Initial window height in logical pixels (default: 720)
   --no-tray              Disable system tray icon & minimize-to-tray
+  --start-hidden         Start minimized to the system tray (requires tray)
+  --fullscreen           Start in borderless fullscreen
+  --always-on-top        Keep window above other windows
   --disable-gpu          Launch WebView2 with GPU acceleration disabled by default
   --single-instance      Allow only one running copy (OS lock file, zero ports)
   --keep-external-links  Keep external / target="_blank" links inside the window
@@ -1188,6 +1193,7 @@ Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner
   --no-fullscreen        Keep Android status & navigation bars visible
   --cleartext            Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
   --allow-media          Opt-in mic/camera permissions & WebRTC prompt forwarding
+  --pull-to-refresh      Opt-in swipe-down reload gesture (pure Java, 0 bytes if off)
   --keep-external-links  Keep off-origin links inside the app WebView
   --keystore <PATH>      Custom signing keystore (default: persistent debug keystore)
   --ks-pass <PASS>       Keystore password (or set SVERUST_KS_PASS env var)

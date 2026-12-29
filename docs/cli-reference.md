@@ -74,6 +74,8 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--no-spa` | auto | Disable SPA fallback (serve `404.html` or `404`) |
 | `--icon <IMG>` | built-in Sverust icon | Custom icon (`png`, `jpg`, `ico`, `webp`, `bmp`, `gif`) for `.exe`/taskbar/tray or Android launcher |
 | `--title <TEXT>` | inferred name | Window title (`--desktop`) or app launcher name (`--android`) |
+| `--bg-color <HEX>` | `#FFFFFF` (Android) / OS default (desktop) | Initial WebView/window background (`#RRGGBB`) to prevent white launch flash on dark apps; also sets adaptive icon background + non-fullscreen bar colors on Android |
+| `--user-agent <UA>` | system WebView UA | Override the WebView `User-Agent` string (**both `--desktop` and `--android`**) |
 | `--keep-external-links` | off (opens OS browser) | **Keep off-origin / `target="_blank"` links inside the app** instead of opening the default OS browser (**both `--desktop` and `--android`**) |
 | `--inject-js <FILE>` | off (0 bytes added) | Inject a custom `.js` file into loaded pages (**both `--desktop` and `--android`**) |
 | `--inject-css <FILE>` | off (0 bytes added) | Inject a custom `.css` file as `<style id="sverust-inject-css">` (**both `--desktop` and `--android`**) |
@@ -95,6 +97,9 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--width <PX>` | `1024` | Initial window width (logical pixels) |
 | `--height <PX>` | `720` | Initial window height (logical pixels) |
 | `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
+| `--start-hidden` | off | Start minimized to the system tray (requires tray) |
+| `--fullscreen` | off | Launch in borderless fullscreen mode |
+| `--always-on-top` | off | Keep the window above other windows |
 | `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default (useful if a GPU driver causes blank/crashed frames) |
 | `--single-instance` | off (0 bytes added) | Prevent multiple running copies via OS `File::try_lock` (zero open ports) |
 | `--keep-external-links` | off | Keep off-origin / `target="_blank"` links inside the window |
@@ -114,6 +119,7 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 | `--no-fullscreen` | off | Keep Android status and navigation bars visible |
 | `--cleartext` | off (auto-ON for `http://` URLs) | Allow plain `http://` / `ws://` LAN connections (e.g., AriaNg → Orange Pi) |
 | `--allow-media` | off (0 extra perms/bytes) | Opt-in mic/camera permissions & WebRTC prompt forwarding (e.g., voice chat) |
+| `--pull-to-refresh` | off (0 bytes) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
 | `--keep-external-links` | off | **Keep off-origin links inside the app WebView** instead of launching Android's browser |
 | `--keystore <PATH>` | auto debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
 | `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var instead) |

@@ -1,0 +1,9 @@
+{
+  "name": "sverust-calculator-desktop",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "^0.27.2",
+    "svelte": "^5.46.1"
+  }
+}

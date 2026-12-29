@@ -25,6 +25,9 @@ pub struct AndroidPackConfig<'a> {
     pub open_external_links: bool,
     pub allow_media: bool,
     pub orientation: Option<&'a str>,
+    pub bg_color: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+    pub pull_to_refresh: bool,
     pub inject_script: Option<&'a str>,
     pub custom_icon: Option<&'a Path>,
     pub keystore: Option<&'a Path>,
@@ -582,6 +585,53 @@ fn render_main_activity_java(cfg: &AndroidPackConfig<'_>) -> String {
     } else {
         ""
     };
+    let bg_hex = cfg.bg_color.unwrap_or("#FFFFFF");
+    let bg_setup = format!(
+        "        int bgColor = Color.parseColor(\"{bg_hex}\");\n        webView.setBackgroundColor(bgColor);\n        getWindow().getDecorView().setBackgroundColor(bgColor);"
+    );
+    let bar_colors = if !cfg.fullscreen && cfg.bg_color.is_some() {
+        format!(
+            "\n        getWindow().setStatusBarColor(bgColor);\n        getWindow().setNavigationBarColor(bgColor);"
+        )
+    } else {
+        String::new()
+    };
+    let user_agent_line = match cfg.user_agent {
+        Some(ua) => format!(
+            "\n        settings.setUserAgentString({});",
+            java_string_literal(ua)
+        ),
+        None => String::new(),
+    };
+    let ptr_import = if cfg.pull_to_refresh {
+        "import android.view.MotionEvent;\nimport android.widget.Toast;\n"
+    } else {
+        ""
+    };
+    let ptr_block = if cfg.pull_to_refresh {
+        r#"
+        final float[] ptrStartY = new float[] { -1f };
+        final float ptrThreshold = 150f * getResources().getDisplayMetrics().density;
+        webView.setOnTouchListener((v, ev) -> {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                ptrStartY[0] = v.getScrollY() == 0 ? ev.getY() : -1f;
+            } else if (action == MotionEvent.ACTION_UP && ptrStartY[0] >= 0f) {
+                float delta = ev.getY() - ptrStartY[0];
+                ptrStartY[0] = -1f;
+                if (delta >= ptrThreshold && v.getScrollY() == 0) {
+                    Toast.makeText(this, "Refreshing...", Toast.LENGTH_SHORT).show();
+                    webView.reload();
+                }
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                ptrStartY[0] = -1f;
+            }
+            return false;
+        });
+"#
+    } else {
+        ""
+    };
     let sys_bottom_expr = if cfg.fullscreen {
         "0"
     } else {
@@ -636,7 +686,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.view.View;
 import android.view.WindowInsets;
-import android.webkit.CookieManager;
+{ptr_import}import android.webkit.CookieManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -660,7 +710,7 @@ public class MainActivity extends Activity {{
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.WHITE);
+{bg_setup}{bar_colors}
 {inject_load}
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -668,7 +718,7 @@ public class MainActivity extends Activity {{
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(true);{user_agent_line}
 {mixed_content}
 
         webView.setWebViewClient(new WebViewClient() {{{intercept_method}{nav_handler}{inject_callback}
@@ -729,7 +779,7 @@ public class MainActivity extends Activity {{
         }});
 
         setContentView(webView);
-        if (Build.VERSION.SDK_INT >= 30) {{
+{ptr_block}        if (Build.VERSION.SDK_INT >= 30) {{
             getWindow().setDecorFitsSystemWindows(false);
         }}
         View contentParent = (View) webView.getParent();
@@ -1018,7 +1068,7 @@ pub fn build_apk(cfg: &AndroidPackConfig<'_>, out_dir: Option<&Path>) -> Result<
     }
 
     // 1. Icons, manifest, strings, Java source, and web assets
-    icon::write_android_icon_assets(&res_dir, cfg.custom_icon)?;
+    icon::write_android_icon_assets(&res_dir, cfg.custom_icon, cfg.bg_color.unwrap_or("#181A20"))?;
     let manifest_path = work_dir.join("AndroidManifest.xml");
     std::fs::write(&manifest_path, render_manifest(cfg, sdk.target_api))
         .map_err(|e| format!("failed to write AndroidManifest.xml: {e}"))?;
@@ -1195,6 +1245,9 @@ mod tests {
             open_external_links: true,
             allow_media: false,
             orientation: None,
+            bg_color: None,
+            user_agent: None,
+            pull_to_refresh: false,
             inject_script: None,
             custom_icon: None,
             keystore: None,
@@ -1214,10 +1267,15 @@ mod tests {
         assert!(java.contains("setDecorFitsSystemWindows"));
         assert!(!java.contains("loadInjectScript"));
         assert!(!java.contains("onPermissionRequest"));
+        assert!(!java.contains("setUserAgentString"));
+        assert!(!java.contains("setOnTouchListener"));
         let mut with_opts = cfg;
         with_opts.inject_script = Some("console.log('hi');");
         with_opts.allow_media = true;
         with_opts.orientation = Some("portrait");
+        with_opts.bg_color = Some("#0E1015");
+        with_opts.user_agent = Some("SverustBot/1.0");
+        with_opts.pull_to_refresh = true;
         let manifest_opts = render_manifest(&with_opts, 35);
         assert!(manifest_opts.contains("RECORD_AUDIO"));
         assert!(manifest_opts.contains("screenOrientation=\"portrait\""));
@@ -1225,6 +1283,9 @@ mod tests {
         assert!(java_inj.contains("loadInjectScript"));
         assert!(java_inj.contains("onPageFinished"));
         assert!(java_inj.contains("onPermissionRequest"));
+        assert!(java_inj.contains("#0E1015"));
+        assert!(java_inj.contains("SverustBot/1.0"));
+        assert!(java_inj.contains("setOnTouchListener"));
         assert_eq!(
             render_strings_xml("AriaNg & Co"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">AriaNg &amp; Co</string>\n</resources>\n"

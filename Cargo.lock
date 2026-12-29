@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-sverust"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "image",
  "serde",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "sverust"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "axum",
  "boa_engine",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "sverust-starter"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "axum",
  "serde",
