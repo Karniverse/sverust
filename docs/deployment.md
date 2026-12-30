@@ -13,7 +13,7 @@
 
 > **Pack JS-runtime note:** `cargo sverust pack` only needs Node.js or Bun when it runs a source project's build script. Using `--no-build`, a single self-contained `.html` file, or an `http(s)://` URL needs **no** Node.js or Bun.
 >
-> **Desktop cross-compile note:** Build desktop binaries **natively per OS** (`--target *-musl` is rejected for `--desktop`).
+> **Desktop cross-compile note:** Build desktop binaries **natively per OS** (`--target *-musl` is rejected for `--desktop`; passing another OS's triple like `x86_64-unknown-linux-gnu` from Windows pauses with the required target dependencies and asks `[y/N]` before continuing).
 
 ## Single-Binary Release Build
 
@@ -49,33 +49,34 @@ cargo sverust doctor
 
 ## Packing Existing Static Sites or Single HTML Files (`cargo sverust pack`)
 
-Turn an existing static Svelte, Vite, or SvelteKit (`@sveltejs/adapter-static`) folder — or a **single self-contained `.html` file** (like AriaNg AllInOne) — into one binary **without modifying the source**:
+Turn an existing static Svelte, Vite, or SvelteKit (`@sveltejs/adapter-static`) folder — or a **single self-contained `.html` file** — into one binary **without modifying the source** (no SSR, no Boa JS engine). Always pass **one** mode flag: `--server`, `--desktop`, or `--android`.
 
 ```sh
 # Auto-runs npm/bun/pnpm/yarn build, detects build/ or dist/, compiles in a temp workspace
-cargo sverust pack ../my-svelte-site --out ./out
+cargo sverust pack ./my-app --server --out ./out
 
-# Skip running build and point directly at an existing output folder
-cargo sverust pack ../my-svelte-site/build --no-build --name my-site --out ./out
+# Skip running build, point at an existing output folder, and bake a default bind address
+cargo sverust pack ./my-app/build --server --no-build --addr 0.0.0.0:8080 --name my-app --out ./out
 
-# Pack a single self-contained .html file (served at /; must NOT rely on missing local files)
-cargo sverust pack ./AriaNg.html --out ./out
+# Pack a single self-contained .html file as a zero-JS HTTP server (served at /)
+cargo sverust pack ./my-app.html --server --out ./out
+
+# Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
+cargo sverust pack ./my-app --server --target aarch64-unknown-linux-musl --out ./out
 
 # Wrap a folder or single self-contained .html into a standalone no-port desktop app window
 # (default Sverust icon embedded in .exe, taskbar & tray; override with --icon png/jpg/ico/webp/bmp/gif)
-cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
+cargo sverust pack ./my-app.html --desktop --name my-app --title "My App" --icon ./logo.png --out ./out
 
 # Wrap any live http(s) website URL into a standalone desktop app window
-# (add --disable-gpu if WebView2 turns blank/crashes on a GPU driver; runtime --disable-gpu / --enable-gpu also work)
 cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --disable-gpu --out ./out
 
-# Pack into a tiny zero-Gradle Android APK (uses aapt2 + javac + d8 + zipalign + apksigner directly; fullscreen by default)
-cargo sverust pack ./AriaNg.html --android --name ariang --title "AriaNg" --icon ./logo.png --cleartext --out ./out
+# Pack into a tiny zero-Gradle Android APK (fullscreen by default; --target is rejected)
+cargo sverust pack ./my-app.html --android --name my-app --title "My App" --icon ./logo.png --cleartext --out ./out
 cargo sverust pack https://example.com --android --package com.example.app --no-fullscreen --out ./out
-
-# Cross-compile server binary straight to Orange Pi Zero 2W / Linux VPS
-cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
 ```
+
+> **Strict mode checks:** Passing 0 modes, >1 mode, `--android --target <TRIPLE>`, or `--host`/`--port`/`-p`/`--addr` with `--desktop` or `--android` stops immediately with an error. Runtime flags (`--host`, `--port`/`-p`, `--addr`) remain available on `--server` binaries.
 
 > **Need the full flag list?** Run `cargo sverust pack --help` or see the complete [CLI Flags Reference](cli-reference.md).
 

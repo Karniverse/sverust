@@ -18,7 +18,7 @@ Set-Content -Path "$work\patch.js" -Value 'console.log("inject-ok");' -Encoding 
 
 try {
     Write-Host "=== 1. pack single HTML -> HTTP server ==="
-    cargo run --quiet --manifest-path $cliManifest -- pack $singleHtml --name smoke-http --out "$work\out"
+    cargo run --quiet --manifest-path $cliManifest -- pack $singleHtml --server --name smoke-http --out "$work\out"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "=== 2. pack single HTML -> Desktop (icon, tray, single-instance, inject) ==="

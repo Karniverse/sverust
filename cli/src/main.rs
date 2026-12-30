@@ -1062,8 +1062,8 @@ fn main() -> ExitCode {
         println!("  new [name] [opts]        Scaffold a new Sverust app (full, --minimal, or --desktop)");
         println!("  dev [options]            Bundle, run debug server, and auto-restart on edits");
         println!("  build [--target TRIPLE]  Bundle, generate static HTML, and compile release binary");
-        println!("  pack [src] [opts]        Pack a static folder, single .html file, or http(s) URL");
-        println!("                           into an HTTP binary, --desktop window, or --android APK");
+        println!("  pack <input> <mode>      Pack a static folder, single .html file, or http(s) URL");
+        println!("                           Mode (required): --server | --desktop | --android");
         println!("  check                    Validate config/routes and run local svelte-check / tsc");
         println!("  bundle [--release]       Generate dist/ bundles and Rust modules without cargo build");
         println!("  doctor [--check-updates] Inspect toolchain, runtimes, PMs, Android SDK, routes");
@@ -1142,69 +1142,82 @@ Examples:
   cargo sverust build --target aarch64-unknown-linux-musl"#,
             ),
             "pack" => Some(
-r#"cargo sverust pack [src] [options]
+r#"cargo sverust pack <input> <--server|--desktop|--android> [options]
 
 Pack a static Svelte/Vite/SvelteKit folder, a single self-contained .html
 file (mapped to /), or an http(s):// URL (--desktop or --android only)
-without modifying source files. Uses zero Boa JS engine overhead.
+into a standalone app with NO Boa JS engine and NO SSR.
 
-General Options:
-  [src]                  Project folder, static dir, single .html, or URL (default: .)
-  --dir <DIR>            Override detected static output subfolder (e.g. build, dist)
-  --name <NAME>          Output app / crate / binary base name
+Note: Use `cargo sverust build` for full-stack Svelte 5 SSR apps.
+      Use `cargo sverust pack` for static outputs, .html files, or URLs.
+
+Modes (required — choose exactly one):
+  --server               Zero-JS static HTTP server binary
+  --desktop              Standalone OS WebView window (no open network port)
+  --android              Signed zero-Gradle Android APK (API 24+ / Android 7.0+)
+
+Common Options:
+  <input>                Project folder, static dir, single .html, or URL (default: .)
+  --name <NAME>          Output binary / APK base name (preserves casing)
   --out <DIR>            Copy final binary or APK into <DIR>
+  --icon <IMG>           Custom icon (png/jpg/ico/webp/bmp/gif)
+  --dir <DIR>            Override detected static subfolder (e.g. build, dist)
   --no-build             Skip running npm/bun/pnpm/yarn build script
-  --spa                  Force SPA fallback to /index.html
-  --no-spa               Disable SPA fallback (serve 404.html or 404)
-  --icon <IMG>           Custom icon (png/jpg/ico/webp/bmp/gif); built-in default otherwise
-  --title <TEXT>         Window title (desktop) or launcher app name (Android)
-  --bg-color <HEX>       Initial background color (e.g. #0e1015) to avoid white flash
-  --user-agent <UA>      Override WebView User-Agent string (--desktop & --android)
-  --keep-external-links  Open off-origin / target="_blank" links INSIDE the app
-                         instead of the OS browser (works for --desktop & --android)
-  --inject-js <FILE>     Inject custom JS into pages (--desktop & --android)
-  --inject-css <FILE>    Inject custom CSS <style> into pages (--desktop & --android)
+  --spa / --no-spa       Force or disable SPA fallback to /index.html
   -h, --help             Show this help
 
-HTTP Server Mode (default when neither --desktop nor --android is set):
-  --host <HOST>          Default bind host baked into binary (default: 127.0.0.1)
-  -p, --port <PORT>      Default bind port baked into binary (default: 3100)
-  --target <TRIPLE>      Cross-compile target (e.g. aarch64-unknown-linux-musl)
+Server Options (--server only; baked defaults, overridable at runtime):
+  --host <HOST>          Default bind host (default: 127.0.0.1)
+  -p, --port <PORT>      Default bind port (default: 3100)
+  --addr <HOST:PORT>     Full bind address (overrides --host + --port)
+  --target <TRIPLE>      Cross-compile target (omit to build for host OS)
 
-Desktop Mode (--desktop; zero open network ports, build natively per OS):
-  --desktop              Build standalone native OS WebView window (tao + wry)
-  --width <PX>           Initial window width in logical pixels (default: 1024)
-  --height <PX>          Initial window height in logical pixels (default: 720)
-  --no-tray              Disable system tray icon & minimize-to-tray
-  --start-hidden         Start minimized to the system tray (requires tray)
-  --fullscreen           Start in borderless fullscreen
-  --always-on-top        Keep window above other windows
-  --disable-gpu          Launch WebView2 with GPU acceleration disabled by default
-  --single-instance      Allow only one running copy (OS lock file, zero ports)
-  --keep-external-links  Keep external / target="_blank" links inside the window
+Desktop Options (--desktop; build natively per OS):
+  Common:
+    --title <TEXT>       Window title
+    --width <PX>         Initial window width in logical pixels (default: 1024)
+    --height <PX>        Initial window height in logical pixels (default: 720)
+    --bg-color <HEX>     Initial background color (e.g. #0e1015)
+    --keep-external-links Keep external / target="_blank" links inside the app
+  Advanced:
+    --no-tray            Disable system tray icon & minimize-to-tray
+    --start-hidden       Start minimized to tray (requires tray)
+    --fullscreen         Start in borderless fullscreen
+    --always-on-top      Keep window above other windows
+    --disable-gpu        Launch WebView2 with GPU acceleration disabled
+    --single-instance    Allow only one running copy (OS lock file, zero ports)
+    --user-agent <UA>    Override WebView User-Agent string
+    --inject-js <FILE>   Inject custom JS into pages
+    --inject-css <FILE>  Inject custom CSS <style> into pages
+    --target <TRIPLE>    Native target (cross-OS warns & asks [y/N]; musl rejected)
 
-Android APK Mode (--android; zero Gradle, uses aapt2/javac/d8/zipalign/apksigner):
-  --android              Build signed Android APK (API 24+ / Android 7.0+)
-  --package <ID>         Android application ID (default: com.sverust.<name>)
-  --version-name <VER>   Manifest versionName (default: 1.0.0)
-  --version-code <N>     Manifest versionCode integer >= 1 (default: 1)
-  --orientation <MODE>   portrait, landscape, or sensor (default: sensor)
-  --fullscreen           Immersive fullscreen mode (DEFAULT: enabled)
-  --no-fullscreen        Keep Android status & navigation bars visible
-  --cleartext            Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
-  --allow-media          Opt-in mic/camera permissions & WebRTC prompt forwarding
-  --pull-to-refresh      Opt-in swipe-down reload gesture (pure Java, 0 bytes if off)
-  --no-adaptive-icon     Legacy icons only (~57 KB APK instead of ~121 KB)
-  --keep-external-links  Keep off-origin links inside the app WebView
-  --keystore <PATH>      Custom signing keystore (default: persistent debug keystore)
-  --ks-pass <PASS>       Keystore password (or set SVERUST_KS_PASS env var)
-  --ks-alias <ALIAS>     Key alias in keystore (default: key0)
+Android Options (--android; --target is NOT allowed):
+  Common:
+    --title <TEXT>       Launcher app name
+    --package <ID>       Android application ID (default: com.sverust.<name>)
+    --cleartext          Allow plain http:// & ws:// traffic (auto-ON for http:// URLs)
+    --no-fullscreen      Show status & navigation bars (fullscreen is ON by default)
+    --keep-external-links Keep off-origin links inside the app WebView
+    --bg-color <HEX>     Initial background / bar color (e.g. #0e1015)
+  Advanced:
+    --version-name <VER> Manifest versionName (default: 1.0.0)
+    --version-code <N>   Manifest versionCode integer >= 1 (default: 1)
+    --orientation <MODE> portrait, landscape, or sensor (default: sensor)
+    --allow-media        Opt-in mic/camera permissions & WebRTC prompts
+    --pull-to-refresh    Opt-in swipe-down reload gesture (pure Java)
+    --no-adaptive-icon   Legacy icons only (~57 KB APK instead of ~121 KB)
+    --user-agent <UA>    Override WebView User-Agent string
+    --inject-js <FILE>   Inject custom JS into pages
+    --inject-css <FILE>  Inject custom CSS <style> into pages
+    --keystore <PATH>    Custom signing keystore (default: debug keystore)
+    --ks-pass <PASS>     Keystore password (or set SVERUST_KS_PASS env var)
+    --ks-alias <ALIAS>   Key alias in keystore (default: key0)
 
 Examples:
-  cargo sverust pack ../my-site --out ./out
-  cargo sverust pack ./AriaNg.html --desktop --icon ./logo.png --out ./out
-  cargo sverust pack https://example.com --android --keep-external-links --out ./out
-  cargo sverust pack ./AriaNg.html --android --cleartext --no-fullscreen --out ./out"#,
+  cargo sverust pack ./my-app --server --out ./out
+  cargo sverust pack ./my-app --server --addr 0.0.0.0:8080 --target aarch64-unknown-linux-musl --out ./out
+  cargo sverust pack ./my-app.html --desktop --icon ./logo.png --out ./out
+  cargo sverust pack https://example.com --android --keep-external-links --out ./out"#,
             ),
             "check" => Some(
 r#"cargo sverust check

@@ -66,7 +66,9 @@ cargo install cargo-sverust --locked --root .tools
 ./.tools/bin/cargo-sverust new my-app
 ```
 
-## Build & Release Single Binary
+## Build an SSR App (`cargo sverust build`)
+
+For full-stack Svelte 5 **SSR** projects scaffolded with `cargo sverust new`:
 
 ```sh
 # Optional: bake matching production origin for embedded static HTML
@@ -76,18 +78,56 @@ SVERUST_PUBLIC_URL=https://your-domain.com cargo sverust build
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 cargo sverust build --target x86_64-unknown-linux-musl
 cargo sverust build --target aarch64-unknown-linux-musl
-
-# Pack a static Svelte / Vite / SvelteKit folder, single self-contained .html, or live website URL
-# (zero edits to the source; no Boa JS engine linked; --desktop adds default/custom icon + tray!)
-cargo sverust pack ../my-sveltekit-site --out ./out
-cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
-cargo sverust pack https://example.com --desktop --title "Example" --icon ./logo.ico --out ./out
-# Wrap a live website URL or static folder/HTML into a zero-Gradle Android APK (fullscreen default)
-cargo sverust pack ./AriaNg.html --android --name ariang --title "AriaNg" --icon ./logo.png --cleartext --out ./out
-cargo sverust pack https://example.com --android --package com.example.app --title "Example" --out ./out
-
-cargo sverust pack ../my-vite-app --target aarch64-unknown-linux-musl --out ./out
 ```
+
+## Pack a Static Site, `.html` File, or URL (`cargo sverust pack`)
+
+`cargo sverust pack` wraps an already-built static site, single self-contained `.html` file, or live URL — **no SSR and no Boa JS engine**:
+
+```text
+cargo sverust pack <input> <--server|--desktop|--android> [options]
+```
+
+**`<input>` accepts:** a static/project folder (`./my-app`), a single self-contained `.html` file (`./my-app.html`), or a live URL (`https://example.com` — `--desktop` / `--android` only).
+
+**Choose exactly one mode (required):**
+
+| Mode | Output | Cross-compile (`--target`) |
+| --- | --- | --- |
+| `--server` | Zero-JS static HTTP server binary | Omit for host OS, or pass `--target <TRIPLE>` |
+| `--desktop` | Native OS WebView window (no open network port) | Native per OS (cross-OS warns & asks `[y/N]`; `*-musl` rejected) |
+| `--android` | Signed zero-Gradle Android APK (API 24+) | **Not allowed** (stops with error) |
+
+**Common flags at a glance:**
+
+| Flag | `--server` | `--desktop` | `--android` | Purpose |
+| --- | :---: | :---: | :---: | --- |
+| `--name <NAME>` | Yes | Yes | Yes | Output filename (preserves casing) |
+| `--out <DIR>` | Yes | Yes | Yes | Copy final binary or APK to `<DIR>` |
+| `--icon <IMG>` | Yes (Win) | Yes | Yes | Custom PNG/JPG/ICO/WebP icon |
+| `--target <TRIPLE>` | Yes | Native only | Error | Target machine (default: host OS) |
+| `--host`, `-p`/`--port`, `--addr` | Yes | Error | Error | Default bind address baked into binary (still overridable at runtime) |
+| `--title <TEXT>` | — | Yes | Yes | Window title or Android app label |
+| `--bg-color <HEX>` | — | Yes | Yes | Initial background color (`#RRGGBB`) |
+| `--keep-external-links` | — | Yes | Yes | Open off-origin links inside the app |
+| `--cleartext` | — | — | Yes | Allow plain `http://` / `ws://` LAN traffic |
+| `--no-fullscreen` | — | — | Yes | Show status/nav bars (fullscreen is default) |
+
+```sh
+# Server binary (host OS, or cross-compiled for ARM64 Linux)
+cargo sverust pack ./my-app --server --out ./out
+cargo sverust pack ./my-app --server --addr 0.0.0.0:8080 --target aarch64-unknown-linux-musl --out ./out
+
+# Desktop window (single .html file or live URL)
+cargo sverust pack ./my-app.html --desktop --icon ./logo.png --out ./out
+cargo sverust pack https://example.com --desktop --title "My App" --out ./out
+
+# Android APK (single .html file or live URL)
+cargo sverust pack ./my-app.html --android --cleartext --out ./out
+cargo sverust pack https://example.com --android --keep-external-links --out ./out
+```
+
+Run `cargo sverust pack --help` or see [CLI Flags Reference](docs/cli-reference.md) for all advanced flags (`--dir`, `--no-build`, `--spa`/`--no-spa`, `--width`/`--height`, `--no-tray`, `--start-hidden`, `--fullscreen`, `--always-on-top`, `--disable-gpu`, `--single-instance`, `--user-agent`, `--inject-js`/`--inject-css`, `--package`, `--orientation`, `--allow-media`, `--pull-to-refresh`, `--no-adaptive-icon`, `--keystore`).
 
 Verified release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
 

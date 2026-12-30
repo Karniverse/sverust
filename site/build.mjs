@@ -536,11 +536,11 @@ function buildLanding() {
 <span class="t-acc">[sverust]</span> release bundle ready (100% single binary)
 <span class="t-ok">[sverust]</span> Final binary: target/.../my-app <span class="t-hi">(8.18 MB)</span>
 
-<span class="t-dim">$</span> <span class="t-hi">cargo sverust pack ./AriaNg.html --android --cleartext</span>
-<span class="t-ok">[sverust]</span> Final binary: ./out/ariang.apk <span class="t-hi">(44.9 KB)</span>
+<span class="t-dim">$</span> <span class="t-hi">cargo sverust pack ./my-app.html --android --cleartext</span>
+<span class="t-ok">[sverust]</span> Final binary: ./out/my-app.apk <span class="t-hi">(56.8 KB)</span>
 
-<span class="t-dim">$</span> <span class="t-hi">cargo sverust pack ./AriaNg.html --desktop --icon ./app.png</span>
-<span class="t-ok">[sverust]</span> Final binary: ./out/ariang.exe <span class="t-hi">(1.14 MB)</span></pre>
+<span class="t-dim">$</span> <span class="t-hi">cargo sverust pack ./my-app.html --desktop --icon ./app.png</span>
+<span class="t-ok">[sverust]</span> Final binary: ./out/my-app.exe <span class="t-hi">(1.14 MB)</span></pre>
         </div>
       </div>
     </section>
@@ -619,7 +619,7 @@ SVERUST_PUBLIC_URL=https://example.com cargo sverust build</code></pre>
 cargo sverust new my-tool --desktop
 
 # Or pack a static folder, single .html file, or URL
-cargo sverust pack ./AriaNg.html --desktop --icon ./logo.png --out ./out</code></pre>
+cargo sverust pack ./my-app.html --desktop --icon ./logo.png --out ./out</code></pre>
           </div>
         </div>
 
@@ -636,7 +636,7 @@ cargo sverust pack ./AriaNg.html --desktop --icon ./logo.png --out ./out</code><
           <div class="code-block">
             <div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" data-copy-target="#tp-android">Copy</button></div>
             <pre><code id="tp-android"># Local single-file HTML / static folder
-cargo sverust pack ./AriaNg.html --android --cleartext --out ./out
+cargo sverust pack ./my-app.html --android --cleartext --out ./out
 
 # Website URL keeping links inside the app
 cargo sverust pack https://example.com --android --keep-external-links --out ./out</code></pre>

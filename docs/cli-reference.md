@@ -57,92 +57,108 @@ Bundles JS/CSS, generates embedded static HTML on the host (when enabled), compi
 
 ---
 
-## `cargo sverust pack [src] [options]`
+## `cargo sverust pack <input> <--server|--desktop|--android> [options]`
 
 Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-contained `.html` file** (mapped to `/`), or an **`http(s)://` URL** (`--desktop` or `--android` only) without modifying source files.
 
-### General Flags
+> **SSR vs static:** Use `cargo sverust build` for full-stack Svelte 5 SSR apps. `cargo sverust pack` links **no Boa JS engine** and performs **no SSR**.
 
-| Flag | Default | Description |
+### Modes (required — choose exactly one)
+
+| Flag | Output | Notes |
 | --- | --- | --- |
-| `[src]` | `.` | Source folder, single `.html` file, or `http(s)://` URL |
-| `--dir <DIR>` | auto-detect | Override static output subfolder (`build/`, `dist/`, `public/`, etc.) |
-| `--name <NAME>` | inferred | Output crate / binary / APK base name |
-| `--out <DIR>` | temp workspace | Copy the final binary or APK into `<DIR>` |
-| `--no-build` | off | Skip running `npm`/`bun`/`pnpm`/`yarn build` |
-| `--spa` | auto | Force SPA fallback to `/index.html` |
-| `--no-spa` | auto | Disable SPA fallback (serve `404.html` or `404`) |
-| `--icon <IMG>` | built-in Sverust icon | Custom icon (`png`, `jpg`, `ico`, `webp`, `bmp`, `gif`) for `.exe`/taskbar/tray or Android launcher |
-| `--title <TEXT>` | inferred name | Window title (`--desktop`) or app launcher name (`--android`) |
-| `--bg-color <HEX>` | `#FFFFFF` (Android) / OS default (desktop) | Initial WebView/window background (`#RRGGBB`) to prevent white launch flash on dark apps; also sets adaptive icon background + non-fullscreen bar colors on Android |
-| `--user-agent <UA>` | system WebView UA | Override the WebView `User-Agent` string (**both `--desktop` and `--android`**) |
-| `--keep-external-links` | off (opens OS browser) | **Keep off-origin / `target="_blank"` links inside the app** instead of opening the default OS browser (**both `--desktop` and `--android`**) |
-| `--inject-js <FILE>` | off (0 bytes added) | Inject a custom `.js` file into loaded pages (**both `--desktop` and `--android`**) |
-| `--inject-css <FILE>` | off (0 bytes added) | Inject a custom `.css` file as `<style id="sverust-inject-css">` (**both `--desktop` and `--android`**) |
-| `-h`, `--help` | — | Show help for `pack` |
+| `--server` | Zero-JS static HTTP server binary | Builds for host OS unless `--target <TRIPLE>` is passed |
+| `--desktop` | Standalone OS WebView window (`tao` + `wry`) | Zero open network ports; cross-OS `--target` warns & asks `[y/N]` (`*-musl` rejected) |
+| `--android` | Signed zero-Gradle Android APK (API 24+) | Uses `aapt2` → `javac` → `d8` → `jar uf` → `zipalign` → `apksigner` (`--target` rejected) |
 
-### HTTP Server Mode *(default when neither `--desktop` nor `--android` is set)*
+> Passing 0 modes, >1 mode, `--android --target ...`, or `--host`/`--port`/`-p`/`--addr` with `--desktop`/`--android` stops immediately with an error.
+
+### Common Flags
+
+| Flag | Default | Applies to | Description |
+| --- | --- | --- | --- |
+| `<input>` | `.` | all | Project folder, static dir, single `.html`, or `http(s)://` URL |
+| `--name <NAME>` | inferred | all | Output binary / APK base name (preserves explicit casing) |
+| `--out <DIR>` | temp workspace | all | Copy the final binary or APK into `<DIR>` |
+| `--icon <IMG>` | built-in Sverust icon | all (Win on `--server`) | Custom icon (`png`, `jpg`, `ico`, `webp`, `bmp`, `gif`) |
+| `--dir <DIR>` | auto-detect | all (folders) | Override static output subfolder (`build/`, `dist/`, `public/`, etc.) |
+| `--no-build` | off | all (folders) | Skip running `npm`/`bun`/`pnpm`/`yarn build` |
+| `--spa` / `--no-spa` | auto | all (folders/HTML) | Force or disable SPA fallback to `/index.html` |
+| `--title <TEXT>` | inferred name | `--desktop`, `--android` | Window title or Android launcher app name |
+| `--bg-color <HEX>` | OS default / `#FFFFFF` | `--desktop`, `--android` | Initial background (`#RRGGBB`) to avoid white launch flash |
+| `--keep-external-links` | off (opens OS browser) | `--desktop`, `--android` | Keep off-origin / `target="_blank"` links inside the app |
+| `-h`, `--help` | — | all | Show help for `pack` |
+
+### Server Mode (`--server`)
+
+Baked defaults only — the output binary still accepts `--host`, `--port`/`-p`, `--addr`, and `SVERUST_ADDR` at runtime.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--host <HOST>` | `127.0.0.1` | Default bind host baked into the packed binary |
 | `-p`, `--port <PORT>` | `3100` | Default bind port baked into the packed binary |
+| `--addr <HOST:PORT>` | — | Full bind address (`0.0.0.0:8080`, `[::1]:8080`); overrides `--host` + `--port` |
 | `--target <TRIPLE>` | host OS | Cross-compile target (e.g. `aarch64-unknown-linux-musl`) |
 
-### Desktop Mode (`--desktop`, zero open network ports, build natively per OS)
+### Desktop Mode (`--desktop`)
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--desktop` | off | Build standalone native OS WebView window (`tao` + `wry`) |
-| `--width <PX>` | `1024` | Initial window width (logical pixels) |
-| `--height <PX>` | `720` | Initial window height (logical pixels) |
-| `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
-| `--start-hidden` | off | Start minimized to the system tray (requires tray) |
-| `--fullscreen` | off | Launch in borderless fullscreen mode |
-| `--always-on-top` | off | Keep the window above other windows |
-| `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default (useful if a GPU driver causes blank/crashed frames) |
-| `--single-instance` | off (0 bytes added) | Prevent multiple running copies via OS `File::try_lock` (zero open ports) |
-| `--keep-external-links` | off | Keep off-origin / `target="_blank"` links inside the window |
+| Group | Flag | Default | Description |
+| --- | --- | --- | --- |
+| Common | `--width <PX>` | `1024` | Initial window width (logical pixels) |
+| Common | `--height <PX>` | `720` | Initial window height (logical pixels) |
+| Advanced | `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
+| Advanced | `--start-hidden` | off | Start minimized to the system tray (requires tray) |
+| Advanced | `--fullscreen` | off | Launch in borderless fullscreen mode |
+| Advanced | `--always-on-top` | off | Keep the window above other windows |
+| Advanced | `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default |
+| Advanced | `--single-instance` | off (0 bytes) | Prevent multiple copies via OS `File::try_lock` (zero open ports) |
+| Advanced | `--user-agent <UA>` | system UA | Override the WebView `User-Agent` string |
+| Advanced | `--inject-js <FILE>` | off (0 bytes) | Inject a custom `.js` file into loaded pages |
+| Advanced | `--inject-css <FILE>` | off (0 bytes) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
+| Advanced | `--target <TRIPLE>` | host OS | Native target (cross-OS warns & asks `[y/N]`; `*-musl` rejected) |
 
-*(Window size/position is remembered automatically in `%LOCALAPPDATA%\sverust-desktop\<name>\window-state.json`.)*
+*(Window size/position/maximized state is remembered automatically in `%LOCALAPPDATA%\sverust-desktop\<name>\window-state.json`.)*
 
-### Android APK Mode (`--android`, zero Gradle, API 24+)
+### Android APK Mode (`--android`)
 
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--android` | off | Build a signed Android APK via `aapt2` → `javac` → `d8` → `jar uf` → `zipalign` → `apksigner` |
-| `--package <ID>` | `com.sverust.<name>` | Android application package ID (must have 2+ dot-separated segments) |
-| `--version-name <VER>` | `1.0.0` | Manifest `android:versionName` |
-| `--version-code <N>` | `1` | Manifest `android:versionCode` (integer >= 1) |
-| `--orientation <MODE>` | `sensor` | Lock screen orientation: `portrait`, `landscape`, or `sensor` |
-| `--fullscreen` | **ON** | Immersive fullscreen mode (default) |
-| `--no-fullscreen` | off | Keep Android status and navigation bars visible |
-| `--cleartext` | off (auto-ON for `http://` URLs) | Allow plain `http://` / `ws://` LAN connections (e.g., AriaNg → Orange Pi) |
-| `--allow-media` | off (0 extra perms/bytes) | Opt-in mic/camera permissions & WebRTC prompt forwarding (e.g., voice chat) |
-| `--pull-to-refresh` | off (0 bytes) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
-| `--no-adaptive-icon` | adaptive ON | Legacy launcher icons only (`~57 KB` APK instead of `~121 KB`) |
-| `--keep-external-links` | off | **Keep off-origin links inside the app WebView** instead of launching Android's browser |
-| `--keystore <PATH>` | auto debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
-| `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var instead) |
-| `--ks-alias <ALIAS>` | `key0` (custom) | Key alias inside `--keystore` |
+| Group | Flag | Default | Description |
+| --- | --- | --- | --- |
+| Common | `--package <ID>` | `com.sverust.<name>` | Android application package ID (2+ dot-separated segments) |
+| Common | `--cleartext` | off (auto-ON for `http://`) | Allow plain `http://` / `ws://` LAN connections |
+| Common | `--fullscreen` / `--no-fullscreen` | **ON** | Immersive fullscreen (`--no-fullscreen` shows status & nav bars) |
+| Advanced | `--version-name <VER>` | `1.0.0` | Manifest `android:versionName` |
+| Advanced | `--version-code <N>` | `1` | Manifest `android:versionCode` (integer >= 1) |
+| Advanced | `--orientation <MODE>` | `sensor` | Lock orientation: `portrait`, `landscape`, or `sensor` |
+| Advanced | `--allow-media` | off (0 extra perms) | Opt-in mic/camera permissions & WebRTC prompt forwarding |
+| Advanced | `--pull-to-refresh` | off (0 bytes) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
+| Advanced | `--no-adaptive-icon` | adaptive ON | Legacy launcher icons only (`~57 KB` APK instead of `~121 KB`) |
+| Advanced | `--user-agent <UA>` | system UA | Override the WebView `User-Agent` string |
+| Advanced | `--inject-js <FILE>` | off (0 bytes) | Inject a custom `.js` file into loaded pages |
+| Advanced | `--inject-css <FILE>` | off (0 bytes) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
+| Advanced | `--keystore <PATH>` | debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
+| Advanced | `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var) |
+| Advanced | `--ks-alias <ALIAS>` | `key0` (custom) | Key alias inside `--keystore` |
 
 ### `pack` Examples
 
 ```sh
-# Zero-JS static site HTTP server (cross-compiled for Orange Pi Zero 2W)
-cargo sverust pack ../my-svelte-site --target aarch64-unknown-linux-musl --out ./out
+# Zero-JS static site HTTP server (host OS)
+cargo sverust pack ./my-app --server --out ./out
+
+# Cross-compiled HTTP server with baked default listen address
+cargo sverust pack ./my-app --server --addr 0.0.0.0:8080 --target aarch64-unknown-linux-musl --out ./out
 
 # Single self-contained HTML file as a desktop window with custom icon
-cargo sverust pack ./AriaNg.html --desktop --name ariang --title "AriaNg" --icon ./logo.png --out ./out
+cargo sverust pack ./my-app.html --desktop --name my-app --title "My App" --icon ./logo.png --out ./out
 
 # Website URL as an Android APK keeping links inside the app
 cargo sverust pack https://example.com --android --keep-external-links --out ./out
 
 # Hide unwanted elements with custom CSS + JS (works on both --android and --desktop)
-cargo sverust pack https://gemini.google.com --android --inject-css ./hide.css --inject-js ./patch.js --out ./out
+cargo sverust pack https://example.com --android --inject-css ./hide.css --inject-js ./patch.js --out ./out
 
 # Local HTML as an Android APK with LAN http/ws allowed and visible status bar
-cargo sverust pack ./AriaNg.html --android --cleartext --no-fullscreen --out ./out
+cargo sverust pack ./my-app.html --android --cleartext --no-fullscreen --out ./out
 ```
 
 *(Tip for dynamic SPAs like Gemini: CSS rules with `display: none !important` hide static buttons immediately, while JS can watch dynamic elements cleanly with a `MutationObserver`:)*

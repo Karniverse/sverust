@@ -20,6 +20,7 @@ All notable changes to **Sverust** (`sverust` and `cargo-sverust`) are documente
   - `App::with_health_check()` (`GET /healthz` returning `{ ok, build_id, workers }` with `no-store`).
 - **Docs & Examples:** Added `docs/sqlite-crud.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `scripts/smoke-pack.ps1`, and `examples/calculator-desktop/` (zero-port offline Rust + Svelte 5 desktop calculator).
 - **Android & Packing fixes:** Added `--no-adaptive-icon` (legacy icons only, `~57 KB` APK), enabled `--icon` in Windows HTTP server mode via `winresource`, fixed `build.rs` target check (`CARGO_CFG_TARGET_OS == "windows"`), and preserved explicit `--name` casing on final copied binaries/APKs.
+- **`cargo sverust pack` UX overhaul:** Requires an explicit mode flag (`--server`, `--desktop`, or `--android`); rejects `--android --target` and `--desktop`/`--android` with `--host`/`--port`/`-p`/`--addr`; cross-OS `--desktop --target` pauses with target OS prerequisites and asks `[y/N]` before continuing (`*-musl` stays rejected); added `--addr <HOST:PORT>` default-bind baking for `--server` (overrides `--host` + `--port`, still overridable at runtime); standardized examples on `my-app` and added progressive-disclosure mode/flag tables to `README.md`, `docs/cli-reference.md`, and `pack --help`.
 
 ## `v0.3.18` – `v0.3.19`
 - Android `DownloadManager` downloads (`setDownloadListener`), opt-in `--allow-media`, `--orientation`, and `SVERUST_KS_PASS` env var.

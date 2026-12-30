@@ -16,8 +16,12 @@ pub struct PackOptions {
     pub target: Option<String>,
     pub no_build: bool,
     pub spa: Option<bool>,
+    pub server: bool,
     pub default_host: String,
     pub default_port: u16,
+    pub host_set: bool,
+    pub port_set: bool,
+    pub addr: Option<String>,
     pub desktop: bool,
     pub desktop_fullscreen: bool,
     pub title: Option<String>,
@@ -59,8 +63,12 @@ impl Default for PackOptions {
             target: None,
             no_build: false,
             spa: None,
+            server: false,
             default_host: "127.0.0.1".to_string(),
             default_port: 3100,
+            host_set: false,
+            port_set: false,
+            addr: None,
             desktop: false,
             desktop_fullscreen: false,
             title: None,
@@ -103,6 +111,9 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
         let arg = args[i].as_str();
         if arg == "--no-build" {
             opts.no_build = true;
+            i += 1;
+        } else if arg == "--server" {
+            opts.server = true;
             i += 1;
         } else if arg == "--desktop" {
             opts.desktop = true;
@@ -411,12 +422,14 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
                 return Err("`--host` cannot be empty".into());
             }
             opts.default_host = val.clone();
+            opts.host_set = true;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--host=") {
             if val.is_empty() {
                 return Err("`--host` cannot be empty".into());
             }
             opts.default_host = val.to_string();
+            opts.host_set = true;
             i += 1;
         } else if arg == "--port" || arg == "-p" {
             let val = args
@@ -425,15 +438,32 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             opts.default_port = val
                 .parse::<u16>()
                 .map_err(|_| format!("invalid `{arg}` value `{val}` (expected integer 0..=65535)"))?;
+            opts.port_set = true;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--port=") {
             opts.default_port = val
                 .parse::<u16>()
                 .map_err(|_| format!("invalid `--port` value `{val}` (expected integer 0..=65535)"))?;
+            opts.port_set = true;
+            i += 1;
+        } else if arg == "--addr" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--addr`".to_string())?;
+            val.parse::<std::net::SocketAddr>().map_err(|_| {
+                format!("invalid `--addr` value `{val}` (expected `<HOST:PORT>`, e.g. `0.0.0.0:8080` or `[::1]:8080`)")
+            })?;
+            opts.addr = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--addr=") {
+            val.parse::<std::net::SocketAddr>().map_err(|_| {
+                format!("invalid `--addr` value `{val}` (expected `<HOST:PORT>`, e.g. `0.0.0.0:8080` or `[::1]:8080`)")
+            })?;
+            opts.addr = Some(val.to_string());
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: [dir|single.html|url], --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --desktop, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --android, --allow-media, --orientation, --pull-to-refresh, --no-adaptive-icon, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: <input> <--server|--desktop|--android>, --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --addr, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --allow-media, --orientation, --pull-to-refresh, --no-adaptive-icon, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
             opts.path = PathBuf::from(arg);
@@ -442,6 +472,14 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
         } else {
             return Err(format!("unexpected extra argument `{arg}` for `cargo sverust pack`"));
         }
+    }
+
+    if let Some(ref raw_addr) = opts.addr {
+        let sa = raw_addr
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| format!("invalid `--addr` value `{raw_addr}`"))?;
+        opts.default_host = sa.ip().to_string();
+        opts.default_port = sa.port();
     }
 
     Ok(opts)
@@ -2071,14 +2109,34 @@ fn read_optional_utf8(cwd: &Path, path: Option<&Path>, flag: &str) -> Result<Opt
     Ok(Some(raw.trim_start_matches('\u{feff}').to_string()))
 }
 
-pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
-    let raw_target = opts.path.to_string_lossy().into_owned();
-    let is_url = is_remote_url(&raw_target);
-
-    if opts.desktop && opts.android {
-        return Err("choose either `--desktop` or `--android`, not both".into());
+fn validate_pack_mode(opts: &PackOptions, is_url: bool) -> Result<(), String> {
+    let mode_count =
+        usize::from(opts.server) + usize::from(opts.desktop) + usize::from(opts.android);
+    if mode_count == 0 {
+        return Err(
+            "choose one pack mode: `--server`, `--desktop`, or `--android` (e.g. `cargo sverust pack my-app --server`). Run `cargo sverust pack --help` for details."
+                .into(),
+        );
     }
-    if !opts.desktop && !opts.android && (opts.inject_js.is_some() || opts.inject_css.is_some()) {
+    if mode_count > 1 {
+        return Err(
+            "choose exactly one pack mode (`--server`, `--desktop`, or `--android`), not multiple"
+                .into(),
+        );
+    }
+    if opts.android && opts.target.is_some() {
+        return Err(
+            "`--target` does not apply to `--android` (Android APKs are universal bytecode). Remove `--target`."
+                .into(),
+        );
+    }
+    if !opts.server && (opts.host_set || opts.port_set || opts.addr.is_some()) {
+        let mode_flag = if opts.desktop { "--desktop" } else { "--android" };
+        return Err(format!(
+            "`--host`, `--port`/`-p`, and `--addr` apply only to `--server`, not `{mode_flag}`"
+        ));
+    }
+    if opts.server && (opts.inject_js.is_some() || opts.inject_css.is_some()) {
         return Err("`--inject-js` and `--inject-css` require `--desktop` or `--android`".into());
     }
     if opts.desktop && opts.start_hidden && opts.no_tray {
@@ -2087,7 +2145,6 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
     if opts.android && opts.start_hidden {
         return Err("`--start-hidden` applies only to `--desktop`".into());
     }
-
     if opts.desktop
         && let Some(target_triple) = opts.target.as_deref()
         && target_triple.contains("musl")
@@ -2096,11 +2153,105 @@ pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
             "`--desktop` cannot cross-compile to `{target_triple}` (desktop OS WebViews require native GUI libraries such as WebView2 on Windows, WebKitGTK on Linux, or WKWebView on macOS)"
         ));
     }
+    if is_url && opts.server {
+        return Err(
+            "packing a remote `http://` or `https://` website requires `--desktop` or `--android`, not `--server`"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn target_os_from_triple(triple: &str) -> Option<&'static str> {
+    if triple.contains("windows") {
+        Some("windows")
+    } else if triple.contains("linux") {
+        Some("linux")
+    } else if triple.contains("apple-darwin") {
+        Some("macos")
+    } else {
+        None
+    }
+}
+
+fn host_os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        std::env::consts::OS
+    }
+}
+
+fn desktop_cross_os_warning(target_triple: &str, host: &str, with_tray: bool) -> Option<String> {
+    if target_triple.contains("musl") {
+        return None;
+    }
+    let target_os = target_os_from_triple(target_triple)?;
+    if target_os == host {
+        return None;
+    }
+    let deps = match target_os {
+        "linux" if with_tray => {
+            "GTK 3, WebKitGTK 4.1, and AppIndicator dev libraries/sysroot (Debian/Ubuntu: libgtk-3-dev, libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev; Arch: gtk3, webkit2gtk-4.1, libayatana-appindicator) plus a Linux cross-linker/pkg-config setup"
+        }
+        "linux" => {
+            "GTK 3 and WebKitGTK 4.1 dev libraries/sysroot (Debian/Ubuntu: libgtk-3-dev, libwebkit2gtk-4.1-dev; Arch: gtk3, webkit2gtk-4.1) plus a Linux cross-linker/pkg-config setup"
+        }
+        "windows" => {
+            "MSVC Build Tools / Windows SDK (e.g. xwin + clang/lld) and WebView2 targeting libraries"
+        }
+        "macos" => {
+            "macOS SDK / Xcode Command Line Tools (WKWebView) and an Apple-target linker toolchain"
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "[sverust] WARNING: cross-compiling `--desktop` from `{host}` to `{target_triple}` ({target_os}) requires: {deps}.\n          If this machine does not have those target dependencies configured, the build will fail with a compiler/linker error.\n          (Tip: building natively on {target_os} or in GitHub Actions is usually easiest.)"
+    ))
+}
+
+fn confirm_cross_os_desktop(target_triple: &str, with_tray: bool) -> Result<(), String> {
+    use std::io::{IsTerminal, Write};
+
+    let Some(warning) = desktop_cross_os_warning(target_triple, host_os(), with_tray) else {
+        return Ok(());
+    };
+    eprintln!("{warning}");
+    if !std::io::stdin().is_terminal() {
+        return Err(
+            "cross-OS `--desktop` pack requires interactive confirmation (`[y/N]`). Re-run interactively if this machine has the required target dependencies, or build natively per OS / in CI."
+                .into(),
+        );
+    }
+    eprint!("[sverust] Continue anyway? [y/N]: ");
+    let _ = std::io::stderr().flush();
+    let mut input = String::new();
+    std::io::stdin()
+        .read_line(&mut input)
+        .map_err(|e| format!("failed to read confirmation input: {e}"))?;
+    if matches!(input.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err("aborted cross-OS `--desktop` pack.".into())
+    }
+}
+
+pub fn cmd_pack(cwd: &Path, opts: &PackOptions) -> Result<(), String> {
+    let raw_target = opts.path.to_string_lossy().into_owned();
+    let is_url = is_remote_url(&raw_target);
+
+    validate_pack_mode(opts, is_url)?;
+    if opts.desktop
+        && let Some(target_triple) = opts.target.as_deref()
+    {
+        confirm_cross_os_desktop(target_triple, !opts.no_tray)?;
+    }
 
     let (files, remote_url, source_label, spa_fallback, bin_name) = if is_url {
-        if !opts.desktop && !opts.android {
-            return Err("packing a remote `http://` or `https://` website requires `--desktop` or `--android`".into());
-        }
         if opts.dir.is_some() {
             return Err("`--dir` cannot be used when packing a remote URL".into());
         }
@@ -2403,10 +2554,11 @@ mod tests {
     #[test]
     fn parses_pack_args_and_rejects_bad_input() {
         let opts = parse_pack_args(&args(&[
-            "../my-site",
+            "./my-app",
+            "--server",
             "--dir",
             "build",
-            "--name=site-bin",
+            "--name=my-app",
             "--out",
             "./out",
             "--target",
@@ -2419,20 +2571,102 @@ mod tests {
             "8080",
         ]))
         .unwrap();
-        assert_eq!(opts.path, PathBuf::from("../my-site"));
+        assert_eq!(opts.path, PathBuf::from("./my-app"));
+        assert!(opts.server);
         assert_eq!(opts.dir, Some(PathBuf::from("build")));
-        assert_eq!(opts.name.as_deref(), Some("site-bin"));
+        assert_eq!(opts.name.as_deref(), Some("my-app"));
         assert_eq!(opts.out, Some(PathBuf::from("./out")));
         assert_eq!(opts.target.as_deref(), Some("aarch64-unknown-linux-musl"));
         assert!(opts.no_build);
         assert_eq!(opts.spa, Some(true));
         assert_eq!(opts.default_host, "0.0.0.0");
         assert_eq!(opts.default_port, 8080);
+        assert!(opts.host_set);
+        assert!(opts.port_set);
+        validate_pack_mode(&opts, false).unwrap();
+
+        // --addr overrides --host and --port (IPv4 and IPv6)
+        let v4 = parse_pack_args(&args(&[
+            "./my-app", "--server", "--addr", "0.0.0.0:9090", "--host", "127.0.0.1", "-p", "3100",
+        ]))
+        .unwrap();
+        assert_eq!(v4.default_host, "0.0.0.0");
+        assert_eq!(v4.default_port, 9090);
+
+        let v6 = parse_pack_args(&args(&["./my-app", "--server", "--addr=[::1]:8123"])).unwrap();
+        assert_eq!(v6.default_host, "::1");
+        assert_eq!(v6.default_port, 8123);
+
+        // Mode & cross-flag validation errors
+        let no_mode = parse_pack_args(&args(&["./my-app"])).unwrap();
+        assert!(validate_pack_mode(&no_mode, false).unwrap_err().contains("--server"));
+
+        let multi = parse_pack_args(&args(&["./my-app", "--server", "--desktop"])).unwrap();
+        assert!(validate_pack_mode(&multi, false).is_err());
+
+        let multi2 = parse_pack_args(&args(&["./my-app", "--desktop", "--android"])).unwrap();
+        assert!(validate_pack_mode(&multi2, false).is_err());
+
+        let android_target =
+            parse_pack_args(&args(&["./my-app", "--android", "--target", "aarch64-unknown-linux-musl"])).unwrap();
+        assert!(validate_pack_mode(&android_target, false).unwrap_err().contains("--target"));
+
+        for mode in ["--desktop", "--android"] {
+            for net_args in [
+                vec!["./my-app", mode, "--host", "0.0.0.0"],
+                vec!["./my-app", mode, "-p", "8080"],
+                vec!["./my-app", mode, "--port=8080"],
+                vec!["./my-app", mode, "--addr", "127.0.0.1:8080"],
+            ] {
+                let parsed = parse_pack_args(&args(&net_args)).unwrap();
+                assert!(validate_pack_mode(&parsed, false).unwrap_err().contains("--server"));
+            }
+        }
+
+        let server_url = parse_pack_args(&args(&["https://example.com", "--server"])).unwrap();
+        assert!(validate_pack_mode(&server_url, true).is_err());
+
+        let server_inject =
+            parse_pack_args(&args(&["./my-app", "--server", "--inject-js", "patch.js"])).unwrap();
+        assert!(validate_pack_mode(&server_inject, false).is_err());
+
+        let desk_musl =
+            parse_pack_args(&args(&["./my-app", "--desktop", "--target", "x86_64-unknown-linux-musl"])).unwrap();
+        assert!(validate_pack_mode(&desk_musl, false).is_err());
 
         assert!(parse_pack_args(&args(&["--port", "nope"])).is_err());
+        assert!(parse_pack_args(&args(&["--addr", "not-an-addr"])).is_err());
+        assert!(parse_pack_args(&args(&["--addr", "8080"])).is_err());
         assert!(parse_pack_args(&args(&["--target"])).is_err());
         assert!(parse_pack_args(&args(&["a", "b"])).is_err());
         assert!(parse_pack_args(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn warns_for_cross_os_desktop_targets() {
+        assert_eq!(target_os_from_triple("x86_64-unknown-linux-gnu"), Some("linux"));
+        assert_eq!(target_os_from_triple("aarch64-pc-windows-msvc"), Some("windows"));
+        assert_eq!(target_os_from_triple("aarch64-apple-darwin"), Some("macos"));
+        assert_eq!(target_os_from_triple("wasm32-unknown-unknown"), None);
+
+        // Same OS (including cross-arch) and musl (already hard-blocked) return None.
+        assert!(desktop_cross_os_warning("aarch64-pc-windows-msvc", "windows", true).is_none());
+        assert!(desktop_cross_os_warning("aarch64-apple-darwin", "macos", true).is_none());
+        assert!(desktop_cross_os_warning("x86_64-unknown-linux-musl", "windows", true).is_none());
+
+        let lin_tray = desktop_cross_os_warning("x86_64-unknown-linux-gnu", "windows", true).unwrap();
+        assert!(lin_tray.contains("libwebkit2gtk-4.1-dev"));
+        assert!(lin_tray.contains("libayatana-appindicator3-dev"));
+
+        let lin_no_tray = desktop_cross_os_warning("x86_64-unknown-linux-gnu", "windows", false).unwrap();
+        assert!(lin_no_tray.contains("libwebkit2gtk-4.1-dev"));
+        assert!(!lin_no_tray.contains("appindicator"));
+
+        let win = desktop_cross_os_warning("x86_64-pc-windows-msvc", "linux", true).unwrap();
+        assert!(win.contains("WebView2"));
+
+        let mac = desktop_cross_os_warning("aarch64-apple-darwin", "windows", true).unwrap();
+        assert!(mac.contains("WKWebView"));
     }
 
     #[test]
