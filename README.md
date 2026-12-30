@@ -92,26 +92,26 @@ cargo sverust pack <input> <--server|--desktop|--android> [options]
 
 **Choose exactly one mode (required):**
 
-| Mode | Output | Cross-compile (`--target`) |
+| Mode | Output | `--target` |
 | --- | --- | --- |
-| `--server` | Zero-JS static HTTP server binary | Omit for host OS, or pass `--target <TRIPLE>` |
-| `--desktop` | Native OS WebView window (no open network port) | Native per OS (cross-OS warns & asks `[y/N]`; `*-musl` rejected) |
-| `--android` | Signed zero-Gradle Android APK (API 24+) | **Not allowed** (stops with error) |
+| `--server` | Zero-JS static HTTP server | Host OS or `--target` |
+| `--desktop` | Native OS WebView (no port) | Same OS (`[y/N]` cross-OS, no `musl`; [CI template](docs/templates/desktop-release.yml)) |
+| `--android` | Signed APK (API 24+, no Gradle) | Blocked (error) |
 
 **Common flags at a glance:**
 
-| Flag | `--server` | `--desktop` | `--android` | Purpose |
+| Flag | Server | Desktop | Android | Purpose |
 | --- | :---: | :---: | :---: | --- |
-| `--name <NAME>` | Yes | Yes | Yes | Output filename (preserves casing) |
-| `--out <DIR>` | Yes | Yes | Yes | Copy final binary or APK to `<DIR>` |
-| `--icon <IMG>` | Yes (Win) | Yes | Yes | Custom PNG/JPG/ICO/WebP icon |
-| `--target <TRIPLE>` | Yes | Native only | Error | Target machine (default: host OS) |
-| `--host`, `-p`/`--port`, `--addr` | Yes | Error | Error | Default bind address baked into binary (still overridable at runtime) |
-| `--title <TEXT>` | — | Yes | Yes | Window title or Android app label |
-| `--bg-color <HEX>` | — | Yes | Yes | Initial background color (`#RRGGBB`) |
-| `--keep-external-links` | — | Yes | Yes | Open off-origin links inside the app |
-| `--cleartext` | — | — | Yes | Allow plain `http://` / `ws://` LAN traffic |
-| `--no-fullscreen` | — | — | Yes | Show status/nav bars (fullscreen is default) |
+| `--name` | Yes | Yes | Yes | Output filename (keeps casing) |
+| `--out` | Yes | Yes | Yes | Copy final binary or APK |
+| `--icon` | Win | Yes | Yes | Custom PNG/JPG/ICO/WebP icon |
+| `--target` | Yes | Same OS | Error | Target triple (default: host OS) |
+| `--host`<br>`-p`, `--port`<br>`--addr` | Yes | Error | Error | Baked bind address (runtime overridable) |
+| `--title` | — | Yes | Yes | Window title or app label |
+| `--bg-color` | — | Yes | Yes | Initial background (`#RRGGBB`) |
+| `--keep-external-links` | — | Yes | Yes | Keep off-origin links in-app |
+| `--cleartext` | — | — | Yes | Allow plain `http://`/`ws://` |
+| `--no-fullscreen` | — | — | Yes | Show bars (fullscreen default) |
 
 ```sh
 # Server binary (host OS, or cross-compiled for ARM64 Linux)
@@ -127,7 +127,7 @@ cargo sverust pack ./my-app.html --android --cleartext --out ./out
 cargo sverust pack https://example.com --android --keep-external-links --out ./out
 ```
 
-Run `cargo sverust pack --help` or see [CLI Flags Reference](docs/cli-reference.md) for all advanced flags (`--dir`, `--no-build`, `--spa`/`--no-spa`, `--width`/`--height`, `--no-tray`, `--start-hidden`, `--fullscreen`, `--always-on-top`, `--disable-gpu`, `--single-instance`, `--user-agent`, `--inject-js`/`--inject-css`, `--package`, `--orientation`, `--allow-media`, `--pull-to-refresh`, `--no-adaptive-icon`, `--keystore`).
+Run `cargo sverust pack --help` or see [CLI Flags Reference](docs/cli-reference.md) for all advanced flags and reusable `sverust-pack.toml` presets (`cargo sverust pack ./sverust-pack.toml`, `--config <FILE>`, or auto-loaded in the input folder — **0 extra bytes** in output binaries/APKs).
 
 Verified release sizes (`examples/starter`, thin LTO + stripped, default `opt-level`):
 
@@ -149,14 +149,14 @@ Precedence: **CLI flags > env vars > `.sverust.config`**
 cargo sverust dev --port 8080 --no-watch
 ```
 
-| Setting | CLI Flag | Env Var | `.sverust.config` | Default |
-| --- | --- | --- | --- | --- |
-| Listen address | `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` |
-| Listen port | `--port <PORT>`, `-p` | `SVERUST_PORT` | `[server] port` | `3000` |
-| Public origin | `--public-url <URL>` | `SVERUST_PUBLIC_URL` | `[server] public_url` | `http://<addr>` (or loopback for `0.0.0.0`/`[::]`) |
-| Boa SSR workers | `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` |
-| Boa idle retire | `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` (`0` disables) |
-| Tokio threads | `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` |
+| Flag | Env / Config | Default | Purpose |
+| --- | --- | --- | --- |
+| `--addr` | `SVERUST_ADDR`<br>`[server] host` + `port` | `127.0.0.1:3000` | Listen address |
+| `--port`, `-p` | `SVERUST_PORT`<br>`[server] port` | `3000` | Listen port |
+| `--public-url` | `SVERUST_PUBLIC_URL`<br>`[server] public_url` | `http://<addr>` | Public origin (loopback for `0.0.0.0`/`[::]`) |
+| `--workers` | `SVERUST_WORKERS`<br>`[server] workers` | `1` | Boa SSR worker count |
+| `--idle-timeout` | `SVERUST_IDLE_TIMEOUT`<br>`[server] idle_timeout` | `60` | Idle retire seconds (`0` disables) |
+| `--runtime-threads` | `SVERUST_RUNTIME_THREADS`<br>`[server] runtime_threads` | `1..=4` | Tokio worker threads |
 
 ## Optional Features (`desktop`, `compression`, `boa-intl`)
 

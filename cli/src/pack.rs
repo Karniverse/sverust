@@ -2,6 +2,7 @@ use crate::android;
 use crate::discovery::mime_type_for;
 use crate::icon;
 use crate::pm;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::process::Command;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackOptions {
     pub path: PathBuf,
+    pub config: Option<PathBuf>,
     pub dir: Option<PathBuf>,
     pub name: Option<String>,
     pub out: Option<PathBuf>,
@@ -57,6 +59,7 @@ impl Default for PackOptions {
     fn default() -> Self {
         Self {
             path: PathBuf::from("."),
+            config: None,
             dir: None,
             name: None,
             out: None,
@@ -103,8 +106,16 @@ impl Default for PackOptions {
 }
 
 pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
-    let mut opts = PackOptions::default();
+    parse_pack_args_onto(PackOptions::default(), args, false)
+}
+
+fn parse_pack_args_onto(
+    mut opts: PackOptions,
+    args: &[String],
+    skip_first_positional: bool,
+) -> Result<PackOptions, String> {
     let mut path_set = false;
+    let mut skipped_positional = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -363,6 +374,21 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .ok_or_else(|| format!("invalid `--height` value `{val}`"))?;
             i += 1;
+        } else if arg == "--config" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value for `--config`".to_string())?;
+            if val.is_empty() {
+                return Err("`--config` cannot be empty".into());
+            }
+            opts.config = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            if val.is_empty() {
+                return Err("`--config` cannot be empty".into());
+            }
+            opts.config = Some(PathBuf::from(val));
+            i += 1;
         } else if arg == "--dir" {
             let val = args
                 .get(i + 1)
@@ -463,11 +489,15 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
             i += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
-                "unknown flag `{arg}` for `cargo sverust pack` (supported: <input> <--server|--desktop|--android>, --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --addr, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --allow-media, --orientation, --pull-to-refresh, --no-adaptive-icon, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
+                "unknown flag `{arg}` for `cargo sverust pack` (supported: <input|preset.toml> <--server|--desktop|--android>, --config, --dir, --name, --out, --target, --no-build, --spa/--no-spa, --host, --port/-p, --addr, --title, --width, --height, --icon, --no-tray, --disable-gpu, --keep-external-links, --single-instance, --start-hidden, --always-on-top, --bg-color, --user-agent, --inject-js, --inject-css, --allow-media, --orientation, --pull-to-refresh, --no-adaptive-icon, --package, --version-name, --version-code, --fullscreen/--no-fullscreen, --cleartext, --keystore, --ks-pass, --ks-alias)"
             ));
         } else if !path_set {
-            opts.path = PathBuf::from(arg);
-            path_set = true;
+            if skip_first_positional && !skipped_positional {
+                skipped_positional = true;
+            } else {
+                opts.path = PathBuf::from(arg);
+                path_set = true;
+            }
             i += 1;
         } else {
             return Err(format!("unexpected extra argument `{arg}` for `cargo sverust pack`"));
@@ -483,6 +513,313 @@ pub fn parse_pack_args(args: &[String]) -> Result<PackOptions, String> {
     }
 
     Ok(opts)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackPresetFile {
+    input: Option<String>,
+    mode: Option<String>,
+    dir: Option<String>,
+    name: Option<String>,
+    out: Option<String>,
+    target: Option<String>,
+    no_build: Option<bool>,
+    spa: Option<bool>,
+    host: Option<String>,
+    port: Option<u16>,
+    addr: Option<String>,
+    title: Option<String>,
+    width: Option<f64>,
+    height: Option<f64>,
+    icon: Option<String>,
+    no_tray: Option<bool>,
+    disable_gpu: Option<bool>,
+    keep_external_links: Option<bool>,
+    single_instance: Option<bool>,
+    start_hidden: Option<bool>,
+    always_on_top: Option<bool>,
+    bg_color: Option<String>,
+    user_agent: Option<String>,
+    pull_to_refresh: Option<bool>,
+    no_adaptive_icon: Option<bool>,
+    inject_js: Option<String>,
+    inject_css: Option<String>,
+    allow_media: Option<bool>,
+    orientation: Option<String>,
+    package: Option<String>,
+    version_name: Option<String>,
+    version_code: Option<u32>,
+    fullscreen: Option<bool>,
+    cleartext: Option<bool>,
+    keystore: Option<String>,
+    ks_pass: Option<String>,
+    ks_alias: Option<String>,
+}
+
+fn resolve_preset_path(base_dir: &Path, raw: &str, field: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err(format!("`{field}` in pack config cannot be empty"));
+    }
+    let p = PathBuf::from(raw);
+    Ok(if p.is_absolute() { p } else { base_dir.join(p) })
+}
+
+fn load_pack_preset(config_path: &Path) -> Result<PackOptions, String> {
+    let raw = std::fs::read_to_string(config_path)
+        .map_err(|e| format!("failed to read pack config `{}`: {e}", config_path.display()))?;
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let preset: PackPresetFile = toml::from_str(trimmed)
+        .map_err(|e| format!("failed to parse pack config `{}`: {e}", config_path.display()))?;
+    let base_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut opts = PackOptions::default();
+    opts.config = Some(config_path.to_path_buf());
+    opts.path = if let Some(ref input) = preset.input {
+        if is_remote_url(input) {
+            PathBuf::from(input)
+        } else {
+            resolve_preset_path(base_dir, input, "input")?
+        }
+    } else {
+        base_dir.to_path_buf()
+    };
+
+    if let Some(ref mode) = preset.mode {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "server" => opts.server = true,
+            "desktop" => opts.desktop = true,
+            "android" => opts.android = true,
+            _ => {
+                return Err(format!(
+                    "invalid `mode` value `{mode}` in `{}` (expected \"server\", \"desktop\", or \"android\")",
+                    config_path.display()
+                ));
+            }
+        }
+    }
+    if let Some(ref dir) = preset.dir {
+        opts.dir = Some(resolve_preset_path(base_dir, dir, "dir")?);
+    }
+    if let Some(ref name) = preset.name {
+        if name.trim().is_empty() {
+            return Err("`name` in pack config cannot be empty".into());
+        }
+        opts.name = Some(name.clone());
+    }
+    if let Some(ref out) = preset.out {
+        opts.out = Some(resolve_preset_path(base_dir, out, "out")?);
+    }
+    if let Some(ref target) = preset.target {
+        if target.trim().is_empty() {
+            return Err("`target` in pack config cannot be empty".into());
+        }
+        opts.target = Some(target.clone());
+    }
+    if let Some(v) = preset.no_build {
+        opts.no_build = v;
+    }
+    if let Some(v) = preset.spa {
+        opts.spa = Some(v);
+    }
+    if let Some(ref host) = preset.host {
+        if host.trim().is_empty() {
+            return Err("`host` in pack config cannot be empty".into());
+        }
+        opts.default_host = host.clone();
+        opts.host_set = true;
+    }
+    if let Some(port) = preset.port {
+        opts.default_port = port;
+        opts.port_set = true;
+    }
+    if let Some(ref addr) = preset.addr {
+        let sa = addr.parse::<std::net::SocketAddr>().map_err(|_| {
+            format!(
+                "invalid `addr` value `{addr}` in `{}` (expected `<HOST:PORT>`, e.g. `0.0.0.0:8080` or `[::1]:8080`)",
+                config_path.display()
+            )
+        })?;
+        opts.addr = Some(addr.clone());
+        opts.default_host = sa.ip().to_string();
+        opts.default_port = sa.port();
+    }
+    if let Some(title) = preset.title {
+        opts.title = Some(title);
+    }
+    if let Some(w) = preset.width {
+        if !w.is_finite() || w <= 0.0 {
+            return Err(format!("invalid `width` value `{w}` in pack config"));
+        }
+        opts.width = w;
+    }
+    if let Some(h) = preset.height {
+        if !h.is_finite() || h <= 0.0 {
+            return Err(format!("invalid `height` value `{h}` in pack config"));
+        }
+        opts.height = h;
+    }
+    if let Some(ref icon) = preset.icon {
+        opts.icon = Some(resolve_preset_path(base_dir, icon, "icon")?);
+    }
+    if let Some(v) = preset.no_tray {
+        opts.no_tray = v;
+    }
+    if let Some(v) = preset.disable_gpu {
+        opts.disable_gpu = v;
+    }
+    if let Some(v) = preset.keep_external_links {
+        opts.keep_external_links = v;
+    }
+    if let Some(v) = preset.single_instance {
+        opts.single_instance = v;
+    }
+    if let Some(v) = preset.start_hidden {
+        opts.start_hidden = v;
+    }
+    if let Some(v) = preset.always_on_top {
+        opts.always_on_top = v;
+    }
+    if let Some(ref bg) = preset.bg_color {
+        opts.bg_color = Some(normalize_hex_color(bg)?);
+    }
+    if let Some(ref ua) = preset.user_agent {
+        if ua.is_empty() {
+            return Err("`user_agent` in pack config cannot be empty".into());
+        }
+        opts.user_agent = Some(ua.clone());
+    }
+    if let Some(v) = preset.pull_to_refresh {
+        opts.pull_to_refresh = v;
+    }
+    if let Some(v) = preset.no_adaptive_icon {
+        opts.no_adaptive_icon = v;
+    }
+    if let Some(ref js) = preset.inject_js {
+        opts.inject_js = Some(resolve_preset_path(base_dir, js, "inject_js")?);
+    }
+    if let Some(ref css) = preset.inject_css {
+        opts.inject_css = Some(resolve_preset_path(base_dir, css, "inject_css")?);
+    }
+    if let Some(v) = preset.allow_media {
+        opts.allow_media = v;
+    }
+    if let Some(ref orientation) = preset.orientation {
+        match orientation.as_str() {
+            "portrait" | "landscape" | "sensor" => opts.orientation = Some(orientation.clone()),
+            _ => {
+                return Err(format!(
+                    "invalid `orientation` value `{orientation}` in pack config (expected portrait, landscape, or sensor)"
+                ));
+            }
+        }
+    }
+    if let Some(ref pkg) = preset.package {
+        if pkg.trim().is_empty() {
+            return Err("`package` in pack config cannot be empty".into());
+        }
+        opts.package_id = Some(pkg.clone());
+    }
+    if let Some(ref vn) = preset.version_name {
+        if vn.trim().is_empty() {
+            return Err("`version_name` in pack config cannot be empty".into());
+        }
+        opts.version_name = vn.clone();
+    }
+    if let Some(vc) = preset.version_code {
+        if vc < 1 {
+            return Err(format!("invalid `version_code` value `{vc}` in pack config (expected >= 1)"));
+        }
+        opts.version_code = vc;
+    }
+    if let Some(v) = preset.fullscreen {
+        if opts.desktop {
+            opts.desktop_fullscreen = v;
+        } else if opts.android {
+            opts.fullscreen = v;
+        } else {
+            opts.fullscreen = v;
+            opts.desktop_fullscreen = v;
+        }
+    }
+    if let Some(v) = preset.cleartext {
+        opts.cleartext = v;
+    }
+    if let Some(ref ks) = preset.keystore {
+        opts.keystore = Some(resolve_preset_path(base_dir, ks, "keystore")?);
+    }
+    if let Some(pass) = preset.ks_pass {
+        opts.ks_pass = Some(pass);
+    }
+    if let Some(ref alias) = preset.ks_alias {
+        if alias.trim().is_empty() {
+            return Err("`ks_alias` in pack config cannot be empty".into());
+        }
+        opts.ks_alias = Some(alias.clone());
+    }
+
+    Ok(opts)
+}
+
+fn is_toml_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+pub fn resolve_pack_options(cwd: &Path, args: &[String]) -> Result<PackOptions, String> {
+    let cli_opts = parse_pack_args(args)?;
+    let (config_path, used_positional_toml) = if let Some(ref explicit) = cli_opts.config {
+        let p = if explicit.is_absolute() {
+            explicit.clone()
+        } else {
+            cwd.join(explicit)
+        };
+        if !p.is_file() {
+            return Err(format!("pack config `{}` does not exist", p.display()));
+        }
+        (Some(p), false)
+    } else if !is_remote_url(&cli_opts.path.to_string_lossy()) {
+        let resolved_input = if cli_opts.path.is_absolute() {
+            cli_opts.path.clone()
+        } else {
+            cwd.join(&cli_opts.path)
+        };
+        if is_toml_path(&resolved_input) {
+            if !resolved_input.is_file() {
+                return Err(format!("pack config `{}` does not exist", resolved_input.display()));
+            }
+            (Some(resolved_input), true)
+        } else if resolved_input.is_dir() && resolved_input.join("sverust-pack.toml").is_file() {
+            (Some(resolved_input.join("sverust-pack.toml")), false)
+        } else {
+            (None, false)
+        }
+    } else {
+        (None, false)
+    };
+
+    let Some(cfg_path) = config_path else {
+        return Ok(cli_opts);
+    };
+
+    println!("[sverust] Using pack config: {}", cfg_path.display());
+    let mut base = load_pack_preset(&cfg_path)?;
+
+    // Allow CLI mode / host+port flags to cleanly replace preset values.
+    if cli_opts.server || cli_opts.desktop || cli_opts.android {
+        base.server = false;
+        base.desktop = false;
+        base.android = false;
+    }
+    if (cli_opts.host_set || cli_opts.port_set) && cli_opts.addr.is_none() {
+        base.addr = None;
+    }
+
+    parse_pack_args_onto(base, args, used_positional_toml)
 }
 
 #[derive(Debug, Clone)]
@@ -1376,12 +1713,68 @@ fn desktop_origin() -> &'static str {{
     };
 
     let single_instance_guard = if single_instance {
-        "    let _instance_lock = match acquire_single_instance_lock() {\n        Some(f) => f,\n        None => return Ok(()),\n    };\n"
+        "    let _instance_lock = match acquire_single_instance(wv_proxy.clone()) {\n        Some(g) => g,\n        None => return Ok(()),\n    };\n"
     } else {
         ""
     };
+    let single_instance_keep = if single_instance {
+        "                let _ = &_instance_lock;\n"
+    } else {
+        ""
+    };
+    let init_visible = if start_hidden { "false" } else { "true" };
     let single_instance_fn = if single_instance {
-        r#"fn acquire_single_instance_lock() -> Option<std::fs::File> {
+        r#"struct SingleInstanceGuard {
+    _lock: std::fs::File,
+    #[cfg(unix)]
+    sock_path: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.sock_path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn instance_hash(path: &std::path::Path) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[cfg(target_os = "windows")]
+fn win_focus_event_name(lock_path: &std::path::Path) -> Vec<u16> {
+    format!("Local\\sverust-focus-{:016x}\0", instance_hash(lock_path))
+        .encode_utf16()
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" {
+    fn CreateEventW(
+        lp_event_attributes: *const std::ffi::c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn OpenEventW(
+        dw_desired_access: u32,
+        b_inherit_handle: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+}
+
+fn acquire_single_instance(proxy: EventLoopProxy<UserEvent>) -> Option<SingleInstanceGuard> {
     let path = window_state_path()?.with_file_name("instance.lock");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1391,11 +1784,80 @@ fn desktop_origin() -> &'static str {{
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)
+        .open(&path)
         .ok()?;
-    match file.try_lock() {
-        Ok(()) => Some(file),
-        Err(_) => None,
+    if file.try_lock().is_err() {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+            let name = win_focus_event_name(&path);
+            let h = OpenEventW(0x0002, 0, name.as_ptr());
+            if !h.is_null() {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let sock = path.with_file_name("instance.sock");
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) {
+                let _ = stream.write_all(b"show");
+            }
+        }
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let name = win_focus_event_name(&path);
+        let raw = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) } as usize;
+        if raw != 0 {
+            let _ = std::thread::Builder::new()
+                .name("sverust-focus".into())
+                .spawn(move || unsafe {
+                    let h = raw as *mut std::ffi::c_void;
+                    while WaitForSingleObject(h, u32::MAX) == 0 {
+                        if proxy.send_event(UserEvent::Show).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = CloseHandle(h);
+                });
+        }
+        Some(SingleInstanceGuard { _lock: file })
+    }
+
+    #[cfg(unix)]
+    {
+        let sock_path = path.with_file_name("instance.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let bound = match std::os::unix::net::UnixListener::bind(&sock_path) {
+            Ok(listener) => {
+                let _ = std::thread::Builder::new()
+                    .name("sverust-focus".into())
+                    .spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            drop(stream);
+                            if proxy.send_event(UserEvent::Show).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                Some(sock_path)
+            }
+            Err(_) => None,
+        };
+        Some(SingleInstanceGuard {
+            _lock: file,
+            sock_path: bound,
+        })
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let _ = proxy;
+        Some(SingleInstanceGuard { _lock: file })
     }
 }
 "#
@@ -1721,6 +2183,8 @@ enum UserEvent {{
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     #[allow(dead_code)]
+    Show,
+    #[allow(dead_code)]
     ProcessFailed(i32),
 }}
 
@@ -1729,6 +2193,7 @@ enum UserEvent {{
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let wv_proxy = event_loop.create_proxy();
+{single_instance_guard}
 
     let tray_proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |event| {{
@@ -1771,10 +2236,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
         .build()?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
-{single_instance_guard}
     let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
     let mut recovery = CrashRecovery::new();
-    let mut visible = true;
+    let mut visible = {init_visible};
     let mut last_minimized = window.is_minimized();
 
     event_loop.run(move |event, _, control_flow| {{
@@ -1797,6 +2261,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                     if let Some(wv) = webview.as_ref() {{
                         set_memory_level(wv, !visible || is_min);
                     }}
+                }}
+            }}
+            Event::UserEvent(UserEvent::Show) => {{
+                visible = true;
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+                if let Some(wv) = webview.as_ref() {{
+                    set_memory_level(wv, false);
                 }}
             }}
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {{
@@ -1864,7 +2337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
             }}
             _ => {{
                 let _ = (&window, &webview, &_tray_icon);
-            }}
+{single_instance_keep}            }}
         }}
     }});
 }}
@@ -1890,6 +2363,8 @@ const ICON_SIZE: u32 = {icon_sz};
 #[derive(Debug)]
 enum UserEvent {{
     #[allow(dead_code)]
+    Show,
+    #[allow(dead_code)]
     ProcessFailed(i32),
 }}
 
@@ -1898,6 +2373,7 @@ enum UserEvent {{
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let wv_proxy = event_loop.create_proxy();
+{single_instance_guard}
     let saved = load_window_state();
     let init_w = saved.map(|s| s.width).unwrap_or(WINDOW_WIDTH);
     let init_h = saved.map(|s| s.height).unwrap_or(WINDOW_HEIGHT);
@@ -1918,7 +2394,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
     let window = wb.build(&event_loop)?;
 
     let mut disable_gpu = should_disable_gpu(DEFAULT_DISABLE_GPU);
-{single_instance_guard}
     let mut webview = Some(build_webview(&window, disable_gpu, wv_proxy.clone())?);
     let mut recovery = CrashRecovery::new();
     let mut last_minimized = window.is_minimized();
@@ -1943,6 +2418,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
                     if let Some(wv) = webview.as_ref() {{
                         set_memory_level(wv, is_min);
                     }}
+                }}
+            }}
+            Event::UserEvent(UserEvent::Show) => {{
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+                if let Some(wv) = webview.as_ref() {{
+                    set_memory_level(wv, false);
                 }}
             }}
             #[cfg(target_os = "windows")]
@@ -1979,7 +2462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
             }}
             _ => {{
                 let _ = (&window, &webview);
-            }}
+{single_instance_keep}            }}
         }}
     }});
 }}
@@ -2667,6 +3150,94 @@ mod tests {
 
         let mac = desktop_cross_os_warning("aarch64-apple-darwin", "windows", true).unwrap();
         assert!(mac.contains("WKWebView"));
+    }
+
+    #[test]
+    fn loads_pack_preset_and_lets_cli_override() {
+        let dir = temp_dir("preset");
+        let cfg_path = dir.join("sverust-pack.toml");
+        std::fs::write(
+            &cfg_path,
+            r##"
+input = "./dist"
+mode = "android"
+name = "MyApp"
+out = "./out"
+icon = "./logo.png"
+package = "com.example.myapp"
+bg_color = "#0e1015"
+inject_css = "./hide.css"
+inject_js = "./patch.js"
+fullscreen = false
+cleartext = true
+keep_external_links = true
+orientation = "portrait"
+version_name = "2.1.0"
+version_code = 4
+"##,
+        )
+        .unwrap();
+
+        // Auto-discovery inside folder
+        let auto = resolve_pack_options(&dir, &args(&[])).unwrap();
+        assert!(auto.android);
+        assert_eq!(auto.path, dir.join("./dist"));
+        assert_eq!(auto.name.as_deref(), Some("MyApp"));
+        assert_eq!(auto.out, Some(dir.join("./out")));
+        assert_eq!(auto.icon, Some(dir.join("./logo.png")));
+        assert_eq!(auto.package_id.as_deref(), Some("com.example.myapp"));
+        assert_eq!(auto.bg_color.as_deref(), Some("#0E1015"));
+        assert_eq!(auto.inject_css, Some(dir.join("./hide.css")));
+        assert_eq!(auto.inject_js, Some(dir.join("./patch.js")));
+        assert!(!auto.fullscreen);
+        assert!(auto.cleartext);
+        assert!(auto.keep_external_links);
+        assert_eq!(auto.orientation.as_deref(), Some("portrait"));
+        assert_eq!(auto.version_name, "2.1.0");
+        assert_eq!(auto.version_code, 4);
+
+        // Passing the .toml file directly + CLI overrides winning
+        let overridden = resolve_pack_options(
+            &dir.parent().unwrap(),
+            &args(&[
+                cfg_path.to_str().unwrap(),
+                "--name",
+                "OverrideApp",
+                "--fullscreen",
+                "--out",
+                "./custom-out",
+            ]),
+        )
+        .unwrap();
+        assert!(overridden.android);
+        assert_eq!(overridden.path, dir.join("./dist"));
+        assert_eq!(overridden.name.as_deref(), Some("OverrideApp"));
+        assert!(overridden.fullscreen);
+        assert_eq!(overridden.out, Some(PathBuf::from("./custom-out")));
+
+        // Server preset with CLI --port overriding TOML addr
+        let srv_cfg = dir.join("srv.toml");
+        std::fs::write(
+            &srv_cfg,
+            "mode = \"server\"\naddr = \"0.0.0.0:8080\"\n",
+        )
+        .unwrap();
+        let srv = resolve_pack_options(
+            &dir,
+            &args(&["--config", srv_cfg.to_str().unwrap(), "-p", "9090"]),
+        )
+        .unwrap();
+        assert!(srv.server);
+        assert_eq!(srv.default_host, "0.0.0.0");
+        assert_eq!(srv.default_port, 9090);
+        assert_eq!(srv.addr, None);
+
+        // Unknown field rejected
+        let bad_cfg = dir.join("bad.toml");
+        std::fs::write(&bad_cfg, "mode = \"android\"\npackge = \"com.x.y\"\n").unwrap();
+        assert!(load_pack_preset(&bad_cfg).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

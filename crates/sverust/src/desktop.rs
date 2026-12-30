@@ -200,8 +200,151 @@ fn open_external_url(url: &str) {
 
 #[derive(Debug)]
 enum DesktopEvent {
+    #[cfg_attr(not(any(target_os = "windows", unix)), allow(dead_code))]
+    Show,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     ProcessFailed(i32),
+}
+
+struct SingleInstanceGuard {
+    _lock: std::fs::File,
+    #[cfg(unix)]
+    sock_path: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.sock_path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn instance_hash(path: &std::path::Path) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in path.to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[cfg(target_os = "windows")]
+fn win_focus_event_name(lock_path: &std::path::Path) -> Vec<u16> {
+    format!("Local\\sverust-focus-{:016x}\0", instance_hash(lock_path))
+        .encode_utf16()
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" {
+    fn CreateEventW(
+        lp_event_attributes: *const std::ffi::c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn OpenEventW(
+        dw_desired_access: u32,
+        b_inherit_handle: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+}
+
+fn acquire_single_instance(
+    title: &str,
+    proxy: EventLoopProxy<DesktopEvent>,
+) -> io::Result<Option<SingleInstanceGuard>> {
+    let Some(path) = window_state_path(title).map(|p| p.with_file_name("instance.lock")) else {
+        return Ok(None);
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    if file.try_lock().is_err() {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            let _ = AllowSetForegroundWindow(u32::MAX);
+            let name = win_focus_event_name(&path);
+            let h = OpenEventW(0x0002, 0, name.as_ptr());
+            if !h.is_null() {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let sock = path.with_file_name("instance.sock");
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) {
+                let _ = stream.write_all(b"show");
+            }
+        }
+        return Ok(None);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let name = win_focus_event_name(&path);
+        let raw = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) } as usize;
+        if raw != 0 {
+            let _ = std::thread::Builder::new()
+                .name("sverust-focus".into())
+                .spawn(move || unsafe {
+                    let h = raw as *mut std::ffi::c_void;
+                    while WaitForSingleObject(h, u32::MAX) == 0 {
+                        if proxy.send_event(DesktopEvent::Show).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = CloseHandle(h);
+                });
+        }
+        Ok(Some(SingleInstanceGuard { _lock: file }))
+    }
+
+    #[cfg(unix)]
+    {
+        let sock_path = path.with_file_name("instance.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let bound = match std::os::unix::net::UnixListener::bind(&sock_path) {
+            Ok(listener) => {
+                let _ = std::thread::Builder::new()
+                    .name("sverust-focus".into())
+                    .spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            drop(stream);
+                            if proxy.send_event(DesktopEvent::Show).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                Some(sock_path)
+            }
+            Err(_) => None,
+        };
+        Ok(Some(SingleInstanceGuard {
+            _lock: file,
+            sock_path: bound,
+        }))
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let _ = proxy;
+        Ok(Some(SingleInstanceGuard { _lock: file }))
+    }
 }
 
 struct CrashRecovery {
@@ -608,24 +751,12 @@ impl App {
                 disable_gpu = false;
             }
         }
+        let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
         let _instance_lock = if options.single_instance {
-            let lock_path = window_state_path(&options.title).map(|p| p.with_file_name("instance.lock"));
-            if let Some(path) = lock_path {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let file = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(path)?;
-                if file.try_lock().is_err() {
-                    return Ok(());
-                }
-                Some(file)
-            } else {
-                None
+            match acquire_single_instance(&options.title, proxy.clone())? {
+                Some(guard) => Some(guard),
+                None => return Ok(()),
             }
         } else {
             None
@@ -638,9 +769,6 @@ impl App {
         };
         let init_w = saved.map(|s| s.width).unwrap_or(options.width);
         let init_h = saved.map(|s| s.height).unwrap_or(options.height);
-
-        let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
         let mut window_builder = WindowBuilder::new()
             .with_title(&options.title)
             .with_inner_size(LogicalSize::new(init_w, init_h))
@@ -707,6 +835,14 @@ impl App {
                         }
                     }
                 }
+                Event::UserEvent(DesktopEvent::Show) => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                    if let Some(wv) = webview.as_ref() {
+                        set_memory_level(wv, false);
+                    }
+                }
                 #[cfg(target_os = "windows")]
                 Event::UserEvent(DesktopEvent::ProcessFailed(kind)) => {
                     if !recovery.allow_retry() {
@@ -758,6 +894,7 @@ impl App {
                     }
                 }
                 _ => {
+                    let _ = &_instance_lock;
                     let _ = (&window, &webview);
                 }
             }

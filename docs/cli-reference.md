@@ -77,7 +77,8 @@ Packs a static Svelte/Vite/SvelteKit (`adapter-static`) folder, a **single self-
 
 | Flag | Default | Applies to | Description |
 | --- | --- | --- | --- |
-| `<input>` | `.` | all | Project folder, static dir, single `.html`, or `http(s)://` URL |
+| `<input>` | `.` | all | Project folder, static dir, single `.html`, `http(s)://` URL, or `.toml` preset |
+| `--config` | auto `sverust-pack.toml` | all | Load preset options from a TOML file (CLI flags override) |
 | `--name <NAME>` | inferred | all | Output binary / APK base name (preserves explicit casing) |
 | `--out <DIR>` | temp workspace | all | Copy the final binary or APK into `<DIR>` |
 | `--icon <IMG>` | built-in Sverust icon | all (Win on `--server`) | Custom icon (`png`, `jpg`, `ico`, `webp`, `bmp`, `gif`) |
@@ -102,42 +103,56 @@ Baked defaults only — the output binary still accepts `--host`, `--port`/`-p`,
 
 ### Desktop Mode (`--desktop`)
 
-| Group | Flag | Default | Description |
-| --- | --- | --- | --- |
-| Common | `--width <PX>` | `1024` | Initial window width (logical pixels) |
-| Common | `--height <PX>` | `720` | Initial window height (logical pixels) |
-| Advanced | `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
-| Advanced | `--start-hidden` | off | Start minimized to the system tray (requires tray) |
-| Advanced | `--fullscreen` | off | Launch in borderless fullscreen mode |
-| Advanced | `--always-on-top` | off | Keep the window above other windows |
-| Advanced | `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default |
-| Advanced | `--single-instance` | off (0 bytes) | Prevent multiple copies via OS `File::try_lock` (zero open ports) |
-| Advanced | `--user-agent <UA>` | system UA | Override the WebView `User-Agent` string |
-| Advanced | `--inject-js <FILE>` | off (0 bytes) | Inject a custom `.js` file into loaded pages |
-| Advanced | `--inject-css <FILE>` | off (0 bytes) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
-| Advanced | `--target <TRIPLE>` | host OS | Native target (cross-OS warns & asks `[y/N]`; `*-musl` rejected) |
+**Common:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--width` | `1024` | Initial window width (logical pixels) |
+| `--height` | `720` | Initial window height (logical pixels) |
+
+**Advanced:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--no-tray` | tray ON | Disable system tray icon and minimize-to-tray |
+| `--start-hidden` | off | Start minimized to the system tray (requires tray) |
+| `--fullscreen` | off | Launch in borderless fullscreen mode |
+| `--always-on-top` | off | Keep the window above other windows |
+| `--disable-gpu` | GPU ON | Disable WebView2 GPU acceleration by default |
+| `--single-instance` | off (0 B) | Focus existing window on second launch via OS lock + local IPC (zero open ports) |
+| `--user-agent` | system UA | Override the WebView `User-Agent` string |
+| `--inject-js` | off (0 B) | Inject a custom `.js` file into loaded pages |
+| `--inject-css` | off (0 B) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
+| `--target` | host OS | Native target (cross-OS warns & asks `[y/N]`; `*-musl` rejected) |
 
 *(Window size/position/maximized state is remembered automatically in `%LOCALAPPDATA%\sverust-desktop\<name>\window-state.json`.)*
 
 ### Android APK Mode (`--android`)
 
-| Group | Flag | Default | Description |
-| --- | --- | --- | --- |
-| Common | `--package <ID>` | `com.sverust.<name>` | Android application package ID (2+ dot-separated segments) |
-| Common | `--cleartext` | off (auto-ON for `http://`) | Allow plain `http://` / `ws://` LAN connections |
-| Common | `--fullscreen` / `--no-fullscreen` | **ON** | Immersive fullscreen (`--no-fullscreen` shows status & nav bars) |
-| Advanced | `--version-name <VER>` | `1.0.0` | Manifest `android:versionName` |
-| Advanced | `--version-code <N>` | `1` | Manifest `android:versionCode` (integer >= 1) |
-| Advanced | `--orientation <MODE>` | `sensor` | Lock orientation: `portrait`, `landscape`, or `sensor` |
-| Advanced | `--allow-media` | off (0 extra perms) | Opt-in mic/camera permissions & WebRTC prompt forwarding |
-| Advanced | `--pull-to-refresh` | off (0 bytes) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
-| Advanced | `--no-adaptive-icon` | adaptive ON | Legacy launcher icons only (`~57 KB` APK instead of `~121 KB`) |
-| Advanced | `--user-agent <UA>` | system UA | Override the WebView `User-Agent` string |
-| Advanced | `--inject-js <FILE>` | off (0 bytes) | Inject a custom `.js` file into loaded pages |
-| Advanced | `--inject-css <FILE>` | off (0 bytes) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
-| Advanced | `--keystore <PATH>` | debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
-| Advanced | `--ks-pass <PASS>` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var) |
-| Advanced | `--ks-alias <ALIAS>` | `key0` (custom) | Key alias inside `--keystore` |
+**Common:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--package` | `com.sverust.<name>` | Android application package ID (2+ dot-separated segments) |
+| `--cleartext` | off *(auto for `http://`)* | Allow plain `http://` / `ws://` LAN connections |
+| `--fullscreen`<br>`--no-fullscreen` | **ON** | Immersive fullscreen (`--no-fullscreen` shows status & nav bars) |
+
+**Advanced:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--version-name` | `1.0.0` | Manifest `android:versionName` |
+| `--version-code` | `1` | Manifest `android:versionCode` (integer >= 1) |
+| `--orientation` | `sensor` | Lock orientation: `portrait`, `landscape`, or `sensor` |
+| `--allow-media` | off (0 extra perms) | Opt-in mic/camera permissions & WebRTC prompt forwarding |
+| `--pull-to-refresh` | off (0 B) | Opt-in pure-Java swipe-down reload gesture (no AndroidX) |
+| `--no-adaptive-icon` | adaptive ON | Legacy launcher icons only (`~57 KB` APK instead of `~121 KB`) |
+| `--user-agent` | system UA | Override the WebView `User-Agent` string |
+| `--inject-js` | off (0 B) | Inject a custom `.js` file into loaded pages |
+| `--inject-css` | off (0 B) | Inject a custom `.css` file as `<style id="sverust-inject-css">` |
+| `--keystore` | debug keystore | Custom signing keystore (`%LOCALAPPDATA%\sverust-android\debug.keystore` otherwise) |
+| `--ks-pass` | `android` (debug) | Keystore password (or set `SVERUST_KS_PASS` env var) |
+| `--ks-alias` | `key0` (custom) | Key alias inside `--keystore` |
 
 ### `pack` Examples
 
@@ -159,7 +174,41 @@ cargo sverust pack https://example.com --android --inject-css ./hide.css --injec
 
 # Local HTML as an Android APK with LAN http/ws allowed and visible status bar
 cargo sverust pack ./my-app.html --android --cleartext --no-fullscreen --out ./out
+
+# Reusable TOML preset (0 extra bytes in output; CLI flags override any field)
+cargo sverust pack ./sverust-pack.toml
+cargo sverust pack --config ./my-app.pack.toml --out ./release
+cargo sverust pack   # auto-loads ./sverust-pack.toml when present
 ```
+
+### Reusable Preset File (`sverust-pack.toml`)
+
+Save repeated `pack` options in a TOML file (**0 extra bytes** in the built binary or APK; unknown keys are rejected, and relative paths resolve next to the `.toml` file). Pass `--config <FILE>`, pass the `.toml` path as `<input>`, or drop `sverust-pack.toml` in your input folder for auto-detection. Any CLI flag passed alongside overrides the preset.
+
+```toml
+# sverust-pack.toml (include only the keys you need)
+input = "./my-app.html"       # folder, single .html, or http(s):// URL (default: config dir)
+mode = "android"              # "server" | "desktop" | "android"
+name = "my-app"
+out = "./out"
+icon = "./logo.png"
+
+# Optional shared (desktop + android)
+title = "My App"
+bg_color = "#0e1015"
+keep_external_links = true
+inject_css = "./hide.css"
+inject_js = "./patch.js"
+
+# Optional android
+package = "com.example.myapp"
+cleartext = true
+fullscreen = false            # Android default: true; Desktop default: false
+orientation = "sensor"        # portrait | landscape | sensor
+# Prefer SVERUST_KS_PASS env var instead of storing ks_pass in git
+```
+
+Server keys: `host`, `port`, `addr` (overrides `host` + `port`), `target`. Other keys: `dir`, `no_build`, `spa`, `width`, `height`, `no_tray`, `start_hidden`, `always_on_top`, `disable_gpu`, `single_instance`, `user_agent`, `allow_media`, `pull_to_refresh`, `no_adaptive_icon`, `version_name`, `version_code`, `keystore`, `ks_pass`, `ks_alias`.
 
 *(Tip for dynamic SPAs like Gemini: CSS rules with `display: none !important` hide static buttons immediately, while JS can watch dynamic elements cleanly with a `MutationObserver`:)*
 
@@ -192,15 +241,15 @@ Android APKs automatically enable soft-keyboard resizing (`adjustResize` + `Wind
 
 Precedence: **CLI flags > env vars > `.sverust.config` / defaults**
 
-| Flag | Env Var | `.sverust.config` | Default | Mode |
-| --- | --- | --- | --- | --- |
-| `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` | Server |
-| `--host <HOST>` | — | `[server] host` | `127.0.0.1` | Server |
-| `-p`, `--port <PORT>` | `SVERUST_PORT` | `[server] port` | `3000` *(or `3100` for `pack`)* | Server |
-| `--public-url <URL>` | `SVERUST_PUBLIC_URL` | `[server] public_url` | `http://<addr>` | Server |
-| `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` | Server |
-| `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` (`0` disables) | Server |
-| `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` | Server |
-| `--disable-gpu` / `--enable-gpu` | — | — | pack/code default | Desktop (WebView2) |
-| — | `SVERUST_STATIC_HTML` | `static_html` | enabled (`0` disables) | Server |
-| — | `SVERUST_STATIC_DIR` | — | none | Server |
+| Flag | Env / Config | Default | Mode |
+| --- | --- | --- | --- |
+| `--addr` | `SVERUST_ADDR`<br>`[server] host` + `port` | `127.0.0.1:3000` | Server |
+| `--host` | `[server] host` | `127.0.0.1` | Server |
+| `--port`, `-p` | `SVERUST_PORT`<br>`[server] port` | `3000` *(or `3100` for `pack`)* | Server |
+| `--public-url` | `SVERUST_PUBLIC_URL`<br>`[server] public_url` | `http://<addr>` | Server |
+| `--workers` | `SVERUST_WORKERS`<br>`[server] workers` | `1` | Server |
+| `--idle-timeout` | `SVERUST_IDLE_TIMEOUT`<br>`[server] idle_timeout` | `60` (`0` disables) | Server |
+| `--runtime-threads` | `SVERUST_RUNTIME_THREADS`<br>`[server] runtime_threads` | `1..=4` | Server |
+| `--disable-gpu`<br>`--enable-gpu` | — | pack/code default | Desktop (WebView2) |
+| — | `SVERUST_STATIC_HTML`<br>`static_html` | enabled (`0` disables) | Server |
+| — | `SVERUST_STATIC_DIR` | none | Server |

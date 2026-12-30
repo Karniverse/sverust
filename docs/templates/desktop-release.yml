@@ -1,0 +1,75 @@
+# Copy this file into `.github/workflows/desktop-release.yml` in YOUR app repo.
+# It builds native desktop binaries on GitHub's Linux, Windows, and macOS runners
+# (so you don't need Linux GTK/WebKitGTK or macOS Xcode on your Windows machine).
+#
+# Trigger: push a tag like `v1.0.0`, or click "Run workflow" in the Actions tab.
+
+name: Desktop Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-desktop:
+    name: Desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x86_64
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: macos-latest
+            label: macos-aarch64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-sverust
+        run: cargo install cargo-sverust --locked
+
+      # Option A (default): Pack a static site, .html file, or URL using sverust-pack.toml
+      # (Make sure `mode = "desktop"` is set in sverust-pack.toml — omit `target` so each
+      # runner builds for its own OS.)
+      - name: Build packed desktop app
+        run: cargo sverust pack ./sverust-pack.toml --out ./out
+
+      # Option B: For a full-stack `cargo sverust new --desktop` app, replace the step above with:
+      # - name: Install Node.js
+      #   uses: actions/setup-node@v4
+      #   with:
+      #     node-version: "22"
+      # - name: Install JS deps & build
+      #   run: |
+      #     npm ci
+      #     cargo sverust build
+      #     mkdir -p out
+      #     cp target/release/my-app* out/
+
+      - name: Upload desktop binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error

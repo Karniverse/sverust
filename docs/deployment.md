@@ -13,7 +13,7 @@
 
 > **Pack JS-runtime note:** `cargo sverust pack` only needs Node.js or Bun when it runs a source project's build script. Using `--no-build`, a single self-contained `.html` file, or an `http(s)://` URL needs **no** Node.js or Bun.
 >
-> **Desktop cross-compile note:** Build desktop binaries **natively per OS** (`--target *-musl` is rejected for `--desktop`; passing another OS's triple like `x86_64-unknown-linux-gnu` from Windows pauses with the required target dependencies and asks `[y/N]` before continuing).
+> **Desktop cross-compile note:** Build desktop binaries **natively per OS** (`--target *-musl` is rejected for `--desktop`; passing another OS's triple like `x86_64-unknown-linux-gnu` from Windows pauses with the required target dependencies and asks `[y/N]` before continuing). To build Linux, macOS, and Windows desktop binaries from one repo without local sysroots, copy [`docs/templates/desktop-release.yml`](templates/desktop-release.yml) into your app's `.github/workflows/`.
 
 ## Single-Binary Release Build
 
@@ -77,6 +77,8 @@ cargo sverust pack https://example.com --android --package com.example.app --no-
 ```
 
 > **Strict mode checks:** Passing 0 modes, >1 mode, `--android --target <TRIPLE>`, or `--host`/`--port`/`-p`/`--addr` with `--desktop` or `--android` stops immediately with an error. Runtime flags (`--host`, `--port`/`-p`, `--addr`) remain available on `--server` binaries.
+>
+> **Reusable presets:** Save repeated options in `sverust-pack.toml` (auto-loaded from the input folder, or pass `--config <FILE>` / `cargo sverust pack ./my-app.pack.toml`). Relative paths resolve next to the `.toml` file, CLI flags override any field, and **0 extra bytes** are added to the output. See [CLI Flags Reference](cli-reference.md#reusable-preset-file-sverust-packtoml).
 
 > **Need the full flag list?** Run `cargo sverust pack --help` or see the complete [CLI Flags Reference](cli-reference.md).
 
@@ -129,17 +131,17 @@ linker = "C:\\Users\\<YOU>\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\
 
 Precedence: **CLI flags > env vars > `.sverust.config` / defaults**
 
-| Flag | Env Var | `.sverust.config` | Default | Purpose |
-| --- | --- | --- | --- | --- |
-| `--addr <HOST:PORT>` | `SVERUST_ADDR` | `[server] host` + `port` | `127.0.0.1:3000` | Full bind address |
-| `--host <HOST>` | — | `[server] host` | `127.0.0.1` | Bind host (`0.0.0.0` / `[::]` allowed without `SVERUST_PUBLIC_URL`; prints notice and uses loopback canonical URL) |
-| `--port <PORT>`, `-p` | `SVERUST_PORT` | `[server] port` | `3000` | Bind port (`0..=65535`) |
-| `--public-url <URL>` | `SVERUST_PUBLIC_URL` | `[server] public_url` | `http://<addr>` | Canonical origin (set identically at build + runtime for static HTML hits) |
-| `--workers <N>` | `SVERUST_WORKERS` | `[server] workers` | `1` | Persistent Boa worker threads |
-| `--idle-timeout <SECS>` | `SVERUST_IDLE_TIMEOUT` | `[server] idle_timeout` | `60` | Idle retirement timeout (`0` disables) |
-| `--runtime-threads <N>` | `SVERUST_RUNTIME_THREADS` | `[server] runtime_threads` | `1..=4` | Built-in Tokio worker thread count |
-| — | `SVERUST_STATIC_HTML` | `static_html` | enabled | Set `0` to bypass embedded/external static HTML |
-| — | `SVERUST_STATIC_DIR` | — | none | External prerender manifest directory |
+| Flag | Env / Config | Default | Purpose |
+| --- | --- | --- | --- |
+| `--addr` | `SVERUST_ADDR`<br>`[server] host` + `port` | `127.0.0.1:3000` | Full bind address |
+| `--host` | `[server] host` | `127.0.0.1` | Bind host (`0.0.0.0`/`[::]` falls back to loopback canonical URL) |
+| `--port`, `-p` | `SVERUST_PORT`<br>`[server] port` | `3000` | Bind port (`0..=65535`) |
+| `--public-url` | `SVERUST_PUBLIC_URL`<br>`[server] public_url` | `http://<addr>` | Canonical origin (match build + runtime for static HTML) |
+| `--workers` | `SVERUST_WORKERS`<br>`[server] workers` | `1` | Persistent Boa worker threads |
+| `--idle-timeout` | `SVERUST_IDLE_TIMEOUT`<br>`[server] idle_timeout` | `60` | Idle retirement seconds (`0` disables) |
+| `--runtime-threads` | `SVERUST_RUNTIME_THREADS`<br>`[server] runtime_threads` | `1..=4` | Built-in Tokio worker threads |
+| — | `SVERUST_STATIC_HTML`<br>`static_html` | enabled | Set `0` to bypass static HTML |
+| — | `SVERUST_STATIC_DIR` | none | External prerender manifest dir |
 
 ## `systemd` Service Example (Linux / ARM64)
 

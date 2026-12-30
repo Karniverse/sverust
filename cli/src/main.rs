@@ -1157,7 +1157,8 @@ Modes (required — choose exactly one):
   --android              Signed zero-Gradle Android APK (API 24+ / Android 7.0+)
 
 Common Options:
-  <input>                Project folder, static dir, single .html, or URL (default: .)
+  <input>                Project folder, static dir, single .html, URL, or .toml preset (default: .)
+  --config <FILE>        Load preset from a TOML file (auto-loads sverust-pack.toml in input dir)
   --name <NAME>          Output binary / APK base name (preserves casing)
   --out <DIR>            Copy final binary or APK into <DIR>
   --icon <IMG>           Custom icon (png/jpg/ico/webp/bmp/gif)
@@ -1185,7 +1186,7 @@ Desktop Options (--desktop; build natively per OS):
     --fullscreen         Start in borderless fullscreen
     --always-on-top      Keep window above other windows
     --disable-gpu        Launch WebView2 with GPU acceleration disabled
-    --single-instance    Allow only one running copy (OS lock file, zero ports)
+    --single-instance    Focus existing window on second launch (zero ports)
     --user-agent <UA>    Override WebView User-Agent string
     --inject-js <FILE>   Inject custom JS into pages
     --inject-css <FILE>  Inject custom CSS <style> into pages
@@ -1217,7 +1218,8 @@ Examples:
   cargo sverust pack ./my-app --server --out ./out
   cargo sverust pack ./my-app --server --addr 0.0.0.0:8080 --target aarch64-unknown-linux-musl --out ./out
   cargo sverust pack ./my-app.html --desktop --icon ./logo.png --out ./out
-  cargo sverust pack https://example.com --android --keep-external-links --out ./out"#,
+  cargo sverust pack https://example.com --android --keep-external-links --out ./out
+  cargo sverust pack ./sverust-pack.toml          # or just `cargo sverust pack` in that folder"#,
             ),
             "check" => Some(
 r#"cargo sverust check
@@ -1278,7 +1280,7 @@ Print the installed cargo-sverust CLI version."#,
             println!("{}", help_for_subcommand("pack").unwrap());
             Ok(())
         }
-        Some("pack") => pack::parse_pack_args(&args[1..]).and_then(|opts| pack::cmd_pack(&root, &opts)),
+        Some("pack") => pack::resolve_pack_options(&root, &args[1..]).and_then(|opts| pack::cmd_pack(&root, &opts)),
         Some("check") if wants_help(&args[1..]) => {
             println!("{}", help_for_subcommand("check").unwrap());
             Ok(())

@@ -788,7 +788,8 @@ a:hover { text-decoration: underline; }
   text-align: left;
   vertical-align: top;
 }
-.prose td:first-child code { white-space: nowrap; }
+.prose th code,
+.prose td code { white-space: nowrap; }
 .prose tr:last-child td { border-bottom: none; }
 .prose th {
   background: var(--bg-subtle);
